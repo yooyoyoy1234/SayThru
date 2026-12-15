@@ -1,13 +1,17 @@
 # Codex IME Dictation
 
-> **純聽寫 Skill 已停止開發 · 2026-12-12**
-> 實測 Codex 原生聽寫已解決我哋遇到嘅 Mac 速成出字問題。只想用速成講廣東話，可以先用內置聽寫，毋須另外安裝純 Skill。舊版保留喺[歷史檔案](dictation-only/README.md)。完整版同 Windows 測試版不受影響。
+> **Mac 速成聽寫仍可能錄到音但冇字 · 2026-12-15 更正**
+> 我哋曾經喺 Mac 桌面版 `26.1209.22210` 用速成成功出字。其後喺 `26.1212.21740` 收到回報，用原生右 Option 聽寫，速成錄到音但草稿冇字，轉用 ABC 就正常。未確認原因，亦未逐一測試其他輸入法。
 >
-> **Dictation-only Skill retired.** Native Codex dictation now works with Hong Kong Quick Cangjie in our Mac test. The [archive](dictation-only/README.md) preserves the original downloads. This change applies only to the standalone Skill.
+> **Mac dictation with Quick Cangjie can still leave the draft empty.** A test on `26.1209.22210` succeeded. On `26.1212.21740`, a user reported that native dictation recorded Cantonese but inserted text only after switching to ABC. The cause is unconfirmed. The [shortcut-only Skill remains archived](dictation-only/README.md).
 
 ## 用速成講廣東話
 
-喺 Codex 聽寫設定啟用全域聽寫，將長按快捷鍵設為右 Option。保持「速成」，點入聊天框，撳住右 Option 講廣東話，放手後檢查草稿。
+1. **試原生聽寫。** 如果已將長按聽寫設為右 Option，保持速成，點入空白草稿，撳住右 Option 講一句再放手。要睇草稿有冇字，單靠錄音提示未能確認成功。
+2. **有錄音但冇字。** 喺同一個文字框轉用 ABC 再試一次。如果只係 ABC 出到字，可以暫時用 ABC，或者用下面嘅獨立聽寫功能。
+3. **想保持速成。** 用 Mac 完整版 Beta 16，喺選單列波形揀「自訂快捷鍵…」，為預設關閉嘅原文聽寫設定一組冇衝突嘅掣，例如左 Option。儲存後點入文字框，撳住講、放手檢查草稿。呢個功能用 Apple 語音辨識。
+
+[舊純聽寫 Skill](dictation-only/README.md) 已於 2026-12-12 停止維護。佢只設定快捷鍵，無法修復錄音後冇字嘅問題。
 
 ## 聽寫及翻譯工具 · Downloads
 
@@ -44,7 +48,7 @@ zsh codex-ime-dictation/scripts/install-voice-languages.zsh
 
 [第一次安裝同試用](full/由此開始%20-%20快速使用說明.txt) · [English setup and WhatsApp guide](full/Read%20Me.txt)
 
-想用原生長按聽寫，喺 Codex 或 ChatGPT 嘅聽寫設定將長按設為右 Option，並清走用同一粒掣嘅語音對話或單次點按綁定。點入聊天框，按住講、放手出草稿。升級後如果快捷鍵冇反應，請喺 macOS「私隱與保安」重新准許 Codex Dictation Relay 使用輔助使用同輸入監察，再重開助手。
+如果升級後完整版助手嘅快捷鍵冇反應，請喺 macOS「私隱與保安」重新准許 Codex Dictation Relay 使用輔助使用同輸入監察，再重開助手。
 
 用選單列波形分開揀畫面同回覆語言。左 **Control＋左 Option** 圈選或停止畫面翻譯。喺文字框按住右 **Command＋右 Option** 講嘢，放手輸入翻譯草稿。普通本機翻譯需要 macOS 26 或以上，同已安裝嘅相應語言包。其他選擇及使用 Codex 帳戶補譯時會分享嘅資料，見[完整說明](full/使用說明.txt)。
 
