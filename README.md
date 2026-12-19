@@ -1,5 +1,9 @@
 # Codex IME Dictation
 
+**[下載 SayThru Lite 0.3.1 · Mac 試用版](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip)** · [交畀 Antigravity 安裝](lite/Antigravity.md) · [使用說明](lite/README.md)
+
+只想聽寫可以用 Lite。點入文字框，撳住左 Option 講廣東話，放手出草稿。可以改用右 Command。支援 macOS 13 或以上，未經 Apple 公證。
+
 > **Mac 速成聽寫仍可能錄到音但冇字 · 2026-12-15 更正**
 > 我哋曾經喺 Mac 桌面版 `26.1209.22210` 用速成成功出字。其後喺 `26.1212.21740` 收到回報，用原生右 Option 聽寫，速成錄到音但草稿冇字，轉用 ABC 就正常。未確認原因，亦未逐一測試其他輸入法。
 >
@@ -9,7 +13,7 @@
 
 1. **試原生聽寫。** 如果已將長按聽寫設為右 Option，保持速成，點入空白草稿，撳住右 Option 講一句再放手。要睇草稿有冇字，單靠錄音提示未能確認成功。
 2. **有錄音但冇字。** 喺同一個文字框轉用 ABC 再試一次。如果只係 ABC 出到字，可以暫時用 ABC，或者用下面嘅獨立聽寫功能。
-3. **想保持速成。** 用 Mac 完整版 Beta 16，喺選單列波形揀「自訂快捷鍵…」，為預設關閉嘅原文聽寫設定一組冇衝突嘅掣，例如左 Option。儲存後點入文字框，撳住講、放手檢查草稿。呢個功能用 Apple 語音辨識。
+3. **想保持速成。** 可以用上面嘅 Lite。如果已經用緊 Mac 完整版 Beta 16，喺選單列波形揀「自訂快捷鍵…」，為預設關閉嘅原文聽寫設定一組冇衝突嘅掣，例如左 Option。儲存後點入文字框，撳住講、放手檢查草稿。呢個功能用 Apple 語音辨識。
 
 [舊純聽寫 Skill](dictation-only/README.md) 已於 2026-12-12 停止維護。佢只設定快捷鍵，無法修復錄音後冇字嘅問題。
 
@@ -17,6 +21,7 @@
 
 | Choose a download | What you get |
 | --- | --- |
+| [SayThru Lite 0.3.1 · Mac Preview](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) | Standalone dictation for macOS 13+. Hold left Option to speak and release to insert a draft. Configurable shortcut, no Codex account required. Locally signed, not notarized. |
 | [聽寫＋翻譯 · Mac Beta 16 Preview](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-16/Codex-IME-Dictation-Beta-16-Preview-Mac.zip) | Mac menu bar app for dictation, translated drafts, live screen translation, WhatsApp voice messages and optional Agent Connect setup. |
 | [Windows x64 · Experimental](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-1/Screen-Translate-Windows-x64-beta.1.zip) | Standalone live screen translation and voice drafts. Bundled offline models, approximately 1.17 GB. |
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>app.saythru.lite</string>
+<key>CFBundleName</key><string>SayThru Lite</string>
+<key>CFBundleDisplayName</key><string>SayThru Lite</string>
+<key>CFBundleExecutable</key><string>SayThruLite</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.3.1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>長按聽寫快捷鍵時收音，放手停止。預設係左 Option。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>將說話轉成文字草稿。支援時在本機辨認，其他語言可能使用 Apple 語音服務。</string>
+</dict></plist>
