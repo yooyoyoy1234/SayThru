@@ -1,6 +1,6 @@
 # SayThru Lite · macOS
 
-[下載 0.3.1 試用版](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) · [Antigravity 安裝指引](Antigravity.md) · [發佈說明及檔案核對](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/tag/saythru-lite-v0.3.1)
+[下載 0.3.1 試用版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) · [Antigravity 安裝指引](Antigravity.md) · [發佈說明及檔案核對](https://github.com/yooyoyoy1234/SayThru/releases/tag/saythru-lite-v0.3.1)
 
 長按左 Option 講廣東話，放手將原文寫入草稿。右 Option 留畀 Codex 原生聽寫。完整版嘅語音翻譯同畫面快捷鍵保持原樣。詳情見[使用說明](使用說明.txt)。
 

@@ -4,7 +4,7 @@
 
 ## 複製以下一段畀 Antigravity
 
-> 請幫我喺 Mac 安裝 SayThru Lite 0.3.1。先確認 macOS 13 或以上，再由 https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip 下載，核對下方 SHA-256。相符先解壓到新資料夾，檢查 `SayThru Lite/Install.command` 同程式簽署，執行安裝並開啟程式。已有其他版本就先停低，保留原檔。唔好改 Codex 快捷鍵、輸入法或者繞過 macOS 安全檢查。請引導我親手批權限。完成後用空白草稿試一次，唔好傳送訊息。
+> 請幫我喺 Mac 安裝 SayThru Lite 0.3.1。先確認 macOS 13 或以上，再由 https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip 下載，核對下方 SHA-256。相符先解壓到新資料夾，檢查 `SayThru Lite/Install.command` 同程式簽署，執行安裝並開啟程式。已有其他版本就先停低，保留原檔。唔好改 Codex 快捷鍵、輸入法或者繞過 macOS 安全檢查。請引導我親手批權限。完成後用空白草稿試一次，唔好傳送訊息。
 >
 > SHA-256 `aff66c52a0ad622b110eb9cf34e3e6965ecc4ee6ee5bf513138f224a9f8cd19c`
 

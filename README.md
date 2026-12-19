@@ -1,6 +1,6 @@
-# Codex IME Dictation
+# SayThru
 
-**[下載 SayThru Lite 0.3.1 · Mac 試用版](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip)** · [交畀 Antigravity 安裝](lite/Antigravity.md) · [使用說明](lite/README.md)
+**[下載 SayThru Lite 0.3.1 · Mac 試用版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip)** · [交畀 Antigravity 安裝](lite/Antigravity.md) · [使用說明](lite/README.md)
 
 只想聽寫可以用 Lite。點入文字框，撳住左 Option 講廣東話，放手出草稿。可以改用右 Command。支援 macOS 13 或以上，未經 Apple 公證。
 
@@ -21,12 +21,12 @@
 
 | Choose a download | What you get |
 | --- | --- |
-| [SayThru Lite 0.3.1 · Mac Preview](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) | Standalone dictation for macOS 13+. Hold left Option to speak and release to insert a draft. Configurable shortcut, no Codex account required. Locally signed, not notarized. |
-| [聽寫＋翻譯 · Mac Beta 16 Preview](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-16/Codex-IME-Dictation-Beta-16-Preview-Mac.zip) | Mac menu bar app for dictation, translated drafts, live screen translation, WhatsApp voice messages and optional Agent Connect setup. |
-| [Windows x64 · Experimental](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-1/Screen-Translate-Windows-x64-beta.1.zip) | Standalone live screen translation and voice drafts. Bundled offline models, approximately 1.17 GB. |
+| [SayThru Lite 0.3.1 · Mac Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) | Standalone dictation for macOS 13+. Hold left Option to speak and release to insert a draft. Configurable shortcut, no Codex account required. Locally signed, not notarized. |
+| [聽寫＋翻譯 · Mac Beta 16 Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-16/Codex-IME-Dictation-Beta-16-Preview-Mac.zip) | Mac menu bar app for dictation, translated drafts, live screen translation, WhatsApp voice messages and optional Agent Connect setup. |
+| [Windows x64 · Experimental](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-1/Screen-Translate-Windows-x64-beta.1.zip) | Standalone live screen translation and voice drafts. Bundled offline models, approximately 1.17 GB. |
 
 
-[Beta 16 發佈說明及 SHA-256](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/tag/desktop-beta-16) · [快速使用說明](full/由此開始%20-%20快速使用說明.txt)
+[Beta 16 發佈說明及 SHA-256](https://github.com/yooyoyoy1234/SayThru/releases/tag/desktop-beta-16) · [快速使用說明](full/由此開始%20-%20快速使用說明.txt)
 
 ## 完整翻譯版
 
@@ -59,12 +59,12 @@ zsh codex-ime-dictation/scripts/install-voice-languages.zsh
 
 The companion app is ad-hoc signed for beta testing. macOS can ask you to approve screen capture or other permissions again after an update. The [English guide](full/Read%20Me.txt) explains the shortcuts and language controls. To build the companion app locally with a compatible Swift SDK, run `zsh full/codex-ime-dictation/scripts/build-relay.zsh` from the repository root.
 
-Independent community project for the Codex desktop app.
+SayThru is an independent community project. Lite works without a Codex account.
 
 ## Windows x64 測試版
 
 適用於 Windows 10 2004 或更新版本嘅 x64 電腦。解壓整個 Windows ZIP，雙擊 **Install.cmd**。首次設定按 Windows 顯示語言預選閱讀同回覆語言。右 Ctrl＋右 Alt 圈選畫面，喺輸入框按住右 Win＋右 Alt 講翻譯草稿。Windows 版用自己嘅本機模型。見[Windows 使用說明](windows/使用說明.txt)。
 
-The Windows OCR and translation engines have been exercised on test images using the bundled models on a Mac. Windows installation, global shortcuts, microphone capture and draft insertion still need testing on a Windows PC. [Report your result](https://github.com/yooyoyoy1234/codex-ime-dictation/issues) with your Windows version, keyboard layout, app and which step worked or failed.
+The Windows OCR and translation engines have been exercised on test images using the bundled models on a Mac. Windows installation, global shortcuts, microphone capture and draft insertion still need testing on a Windows PC. [Report your result](https://github.com/yooyoyoy1234/SayThru/issues) with your Windows version, keyboard layout, app and which step worked or failed.
 
 Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Choi Kwok Yin.

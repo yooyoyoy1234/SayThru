@@ -22,6 +22,6 @@ Our earlier claim that the issue was fixed was premature. These observations do 
 
 ## 歷史下載 · Historical downloads
 
-- [最後版本 · Right Option hold fix](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-13-hold-fix/Codex-Dictation-Only-Hold-Fix.zip)
-- [初版 · Original release](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/download/desktop-beta-1/Codex-Dictation-Only-macOS.zip)
+- [最後版本 · Right Option hold fix](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-13-hold-fix/Codex-Dictation-Only-Hold-Fix.zip)
+- [初版 · Original release](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-1/Codex-Dictation-Only-macOS.zip)
 - [原始碼 · Archived source](codex-dictation-shortcut/)

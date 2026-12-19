@@ -1,6 +1,6 @@
 # Agent Connect · Mac 預覽版
 
-裝好同一個資料夾入面嘅 Mac 完整版，或者已經裝咗 [Mac 完整版 Beta 15](https://github.com/yooyoyoy1234/codex-ime-dictation/releases/tag/desktop-beta-15) 就可以直接試。保留原來嘅 App、語言同快捷鍵。**唔需要裝已封存嘅純聽寫 Skill。**
+裝好同一個資料夾入面嘅 Mac 完整版，或者已經裝咗 [Mac 完整版 Beta 15](https://github.com/yooyoyoy1234/SayThru/releases/tag/desktop-beta-15) 就可以直接試。保留原來嘅 App、語言同快捷鍵。**唔需要裝已封存嘅純聽寫 Skill。**
 
 ## 我想喺其他 Agent 講嘢出字
 
