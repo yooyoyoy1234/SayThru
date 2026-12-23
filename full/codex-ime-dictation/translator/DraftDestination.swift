@@ -18,7 +18,10 @@ private final class PasteText: NSObject, NSPasteboardItemDataProvider {
 
 @MainActor
 final class DraftDestination: NSObject {
-    enum Receipt { case verified, pasted, typed }
+    enum Receipt {
+        case verified, pasted, typed
+        case dispatched
+    }
     enum DeliveryError: String, LocalizedError {
         case permissions, noEditor, selectedText, focusChanged, clipboardBusy, unconfirmed
         var errorDescription: String? {
@@ -37,11 +40,15 @@ final class DraftDestination: NSObject {
     private let window: AXUIElement?
     private let windowID: CGWindowID?
     private let documentID: Int?
-    private let editor: AXUIElement?
-    private let caret: Int?
-    private let fallbackFocus: AXUIElement?
+    private var awaitingEditor = false
+    private var bindEditor: Task<Void, Never>?
+    private var editor: AXUIElement?
+    private var caret: Int?
+    private var fallbackFocus: AXUIElement?
     private var invalidated = false
     private var used = false
+    private let clipboardAtCapture = NSPasteboard.general.changeCount
+    private(set) var usedPasteCommand = false
     private var inputMonitor: Any?
 
     private init(application: NSRunningApplication, root: AXUIElement, window: AXUIElement?, windowID: CGWindowID?,
@@ -93,8 +100,37 @@ final class DraftDestination: NSObject {
         guard win != nil || number != nil || editor != nil else { throw DeliveryError.noEditor }
         let target = DraftDestination(application:app,root:root,window:win,windowID:number,editor:editor,
                                       caret:editor.flatMap { selection($0)?.location })
+        #if SAYTHRU_LITE || SAYTHRU_COMBINED
+        // A web host may need several run-loop turns to publish its AX tree.
+        // Keep the original window and interruption monitor, never recapture
+        // from whatever application happens to be active when speech ends.
+        if editor == nil, win != nil, target.inputMonitor != nil, !target.hasTextAnchor,
+           target.fallbackFocus == nil || target.fallbackFocus.map(isPlaceholder) == true {
+            target.awaitingEditor = true
+            target.bindEditor = Task { [weak target] in
+                guard let target else { return }
+                do {try await target.resolveEditor()}
+                catch DeliveryError.focusChanged { target.invalidated = true }
+                catch {target.invalidated = true}
+            }
+            return target
+        }
+        #endif
         try target.verifyDestination()
         return target
+    }
+
+    // Some web hosts expose no editor until macOS requests an enhanced AX tree.
+    // They can acknowledge the change asynchronously, even when the call times out.
+    private static func requestEditorTree(_ root: AXUIElement) {
+        guard bool(root,"AXEnhancedUserInterface") != nil else { return }
+        _ = AXUIElementSetAttributeValue(root,"AXEnhancedUserInterface" as CFString,kCFBooleanTrue)
+    }
+
+    private static func isPlaceholder(_ element: AXUIElement) -> Bool {
+        attribute(element,kAXRoleAttribute) as? String == kAXGroupRole &&
+        bool(element,"AXProtectedContent") != true && !hasMarkedText(element) &&
+        (selection(element)?.length ?? 0) == 0
     }
 
     static func focusedEditor(_ root: AXUIElement, preparing app: NSRunningApplication? = nil) throws -> AXUIElement? {
@@ -102,6 +138,10 @@ final class DraftDestination: NSObject {
         if focus.map(isText) != true, let url = app?.bundleURL,
            FileManager.default.fileExists(atPath:url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path),
            AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue) == .success {
+            focus = element(root,kAXFocusedUIElementAttribute)
+        }
+        if app != nil, focus == nil || focus.map(isPlaceholder) == true {
+            requestEditorTree(root)
             focus = element(root,kAXFocusedUIElementAttribute)
         }
         return try checkedEditor(focus)
@@ -159,18 +199,41 @@ final class DraftDestination: NSObject {
                                    ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 })?[kCGWindowNumber as String]
                                    .flatMap { ($0 as? NSNumber)?.uint32Value }
     }
+    // Non-native editors sometimes expose only their enclosing web view.
+    // Do not type into an arbitrary window just because it is frontmost.
+    var hasTextAnchor: Bool {
+        if editor != nil { return true }
+        var node = fallbackFocus
+        for _ in 0..<9 {
+            guard let e = node, Self.bool(e,"AXProtectedContent") != true else { return false }
+            let role = Self.attribute(e,kAXRoleAttribute) as? String
+            if role == "AXWebArea" {
+                return Self.bool(e,kAXFocusedAttribute) == true && !Self.hasMarkedText(e)
+                    && (Self.selection(e)?.length ?? 0) == 0
+            }
+            if role == kAXWindowRole { break }
+            node = Self.element(e,kAXParentAttribute)
+        }
+        return false
+    }
+    #if SAYTHRU_LITE || SAYTHRU_COMBINED
+    private(set) var usedDirectInput = false
+    #endif
+    #if !SAYTHRU_LITE
     var speechWindow: SpeechWindow? {
         guard let number = windowID ?? Self.frontWindowID(application.processIdentifier) else { return nil }
         return SpeechWindow(process: application.processIdentifier, number: number, document: documentID,
                             title: window.flatMap { Self.metadata($0, kAXTitleAttribute) })
     }
 
+    #endif
+
     private func sameWindow() -> Bool {
         guard !invalidated, !application.isTerminated,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier else { return false }
         if let window {
             guard let current = Self.element(appElement,kAXFocusedWindowAttribute), CFEqual(current,window) else { return false }
-            if let documentID, let now = Self.metadata(current,kAXDocumentAttribute), documentID != now { return false }
+            if let documentID, Self.metadata(current,kAXDocumentAttribute) != documentID { return false }
         } else if let windowID, Self.frontWindowID(application.processIdentifier) != windowID { return false }
         return true
     }
@@ -179,19 +242,142 @@ final class DraftDestination: NSObject {
         guard !IsSecureEventInputEnabled(), sameWindow() else { throw DeliveryError.focusChanged }
         let focus = Self.element(appElement, kAXFocusedUIElementAttribute)
         let now = try Self.checkedEditor(focus)
+        guard hasTextAnchor, (editor == nil) == (now == nil) else { throw DeliveryError.focusChanged }
         if let fallbackFocus {
             guard let focus, CFEqual(fallbackFocus, focus) else { throw DeliveryError.focusChanged }
         }
         if let editor, let now {
             guard CFEqual(editor,now) else { throw DeliveryError.focusChanged }
-            if let caret, let range = Self.selection(now), range.location != caret { throw DeliveryError.focusChanged }
-        } else if editor != nil && now == nil && inputMonitor == nil { throw DeliveryError.focusChanged }
+            if let caret, Self.selection(now)?.location != caret { throw DeliveryError.focusChanged }
+        }
     }
 
-    func deliverInPlace(_ text: String) async throws -> Receipt {
+    func deliverInPlace(_ text: String, preferDirect: Bool = false) async throws -> Receipt {
+        #if SAYTHRU_LITE || SAYTHRU_COMBINED
+        try await deliver(text, preferDirect:preferDirect, forcePaste:false, keepCopy:true)
+        #else
+        try await deliver(text, preferDirect:preferDirect, forcePaste:false, keepCopy:false)
+        #endif
+    }
+
+    #if !SAYTHRU_LITE
+    func deliverInPlace(_ text: String, keepCopy: Bool) async throws -> Receipt {
+        try await deliver(text, preferDirect:false, forcePaste:false, keepCopy:keepCopy)
+    }
+    #endif
+    func copyAndPaste(_ text: String) async throws -> Receipt {
+        try await deliver(text, preferDirect: false, forcePaste: true, keepCopy:true)
+    }
+
+    private(set) var copiedDraft = false
+
+    private func resolveEditor() async throws {
+        guard awaitingEditor else { return }
+        for delay in [0, 50, 100, 150, 250, 350, 400, 500, 500] {
+            if delay > 0 { try await Task.sleep(nanoseconds:UInt64(delay) * 1_000_000) }
+            try Task.checkCancellation()
+            guard sameWindow(), inputMonitor != nil, !IsSecureEventInputEnabled() else {
+                throw DeliveryError.focusChanged
+            }
+            let focus = Self.element(appElement,kAXFocusedUIElementAttribute)
+            if let field = try Self.checkedEditor(focus) {
+                editor = field
+                caret = Self.selection(field)?.location
+                fallbackFocus = nil
+                awaitingEditor = false
+                return
+            }
+            if let focus, !Self.isPlaceholder(focus) {
+                guard Self.attribute(focus,kAXRoleAttribute) as? String == "AXWebArea",
+                      !Self.hasMarkedText(focus), (Self.selection(focus)?.length ?? 0) == 0 else {
+                    throw DeliveryError.focusChanged
+                }
+            }
+        }
+        throw DeliveryError.focusChanged
+    }
+
+    @discardableResult
+    static func copyDraft(_ text: String, to board: NSPasteboard = .general) throws -> Int {
+        guard !text.isEmpty else { throw DeliveryError.unconfirmed }
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string),
+              item.setData(Data(), forType: .init("org.nspasteboard.TransientType")) else {
+            throw DeliveryError.clipboardBusy
+        }
+        let token = board.prepareForNewContents(with: .currentHostOnly)
+        guard board.changeCount == token, board.writeObjects([item]) else {
+            throw DeliveryError.clipboardBusy
+        }
+        return board.changeCount
+    }
+
+    private func deliver(_ text: String, preferDirect: Bool, forcePaste: Bool, keepCopy: Bool) async throws -> Receipt {
         guard !used, !text.isEmpty else { throw DeliveryError.unconfirmed }
         used = true
-        try verifyDestination()
+        if let task = bindEditor {
+            await task.value
+            bindEditor = nil
+            try Task.checkCancellation()
+            if awaitingEditor { throw DeliveryError.focusChanged }
+        }
+        // Wait only before the first write. Never change targets, retry a paste,
+        // or retry after a click, keystroke, app switch or protected selection.
+        for delay in [40, 80, 140, 0] {
+            do { try verifyDestination(); break }
+            catch DeliveryError.focusChanged {
+                guard delay > 0, !invalidated, !IsSecureEventInputEnabled(), sameWindow() else {
+                    throw DeliveryError.focusChanged
+                }
+                if let current = try Self.checkedEditor(Self.element(appElement,kAXFocusedUIElementAttribute)) {
+                    guard let editor, CFEqual(current,editor),
+                          caret == nil || Self.selection(current)?.location == caret else {
+                        throw DeliveryError.focusChanged
+                    }
+                }
+                try await Task.sleep(nanoseconds:UInt64(delay) * 1_000_000)
+            }
+        }
+        if keepCopy {
+            // One local copy, then exactly one insertion. Native controls may
+            // support text replacement without a Paste menu. Never read the old
+            // clipboard or require the user to confirm a clipboard read.
+            let board = NSPasteboard.general
+            guard board.changeCount == clipboardAtCapture else { throw DeliveryError.clipboardBusy }
+            let owned = try Self.copyDraft(text)
+            copiedDraft = true
+            try verifyDestination()
+            guard board.changeCount == owned else { throw DeliveryError.clipboardBusy }
+            // A single web composer can alternate between AXWebArea and
+            // writable AXTextArea. The latter can acknowledge AXSelectedText
+            // without updating the document. Prefer Edit > Paste for both.
+            let command = preferDirect ? nil : pasteCommand()
+            try verifyDestination()
+            guard board.changeCount == owned else { throw DeliveryError.clipboardBusy }
+            if let command {
+                let action = AXUIElementPerformAction(command,kAXPressAction as CFString)
+                switch action {
+                case .success, .cannotComplete:
+                    usedPasteCommand = true
+                    stopWatchingInput()
+                case .actionUnsupported, .notImplemented, .invalidUIElement:
+                    try verifyDestination()
+                    guard board.changeCount == owned else { throw DeliveryError.clipboardBusy }
+                    try postPaste()
+                default: throw DeliveryError.unconfirmed
+                }
+            } else if !forcePaste && (preferDirect || editor.map(supportsNativeInsertion) == true) {
+                return try await typeWithoutClipboard(text)
+            } else {
+                try postPaste()
+            }
+            for _ in 0..<6 {
+                if sameWindow(), canVerify(text) { return .verified }
+                try await Task.sleep(nanoseconds:40_000_000)
+            }
+            return .dispatched
+        }
+        if preferDirect { return try await typeWithoutClipboard(text) }
         let board = NSPasteboard.general
         if #available(macOS 15.4, *), board.accessBehavior != .alwaysAllow {
             // A programmatic read can show a privacy sheet and move the focus.
@@ -226,14 +412,7 @@ final class DraftDestination: NSObject {
         }
         try verifyDestination()
         guard board.changeCount == owned else { throw DeliveryError.clipboardBusy }
-        let source = CGEventSource(stateID:.privateState)
-        guard let down = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:true),
-              let up = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:false) else {
-            throw DeliveryError.unconfirmed
-        }
-        down.flags = .maskCommand; up.flags = .maskCommand
-        stopWatchingInput()
-        down.postToPid(application.processIdentifier); up.postToPid(application.processIdentifier)
+        try postPaste()
         var firstRead: TimeInterval?
         for _ in 0..<42 {
             if sameWindow(), canVerify(text) { return .verified }
@@ -247,6 +426,43 @@ final class DraftDestination: NSObject {
         // Do not post a second copy after an ambiguous first attempt.
         if provider.wasRead { return .pasted }
         throw DeliveryError.unconfirmed
+    }
+
+    // Resolve the standard Edit menu by its unmodified Command shortcuts,
+    // independent of the app's language. Never open the menu or move the mouse.
+    // A nil result means no standard menu was available, not an attempted paste.
+    private func pasteCommand() -> AXUIElement? {
+        func children(_ e: AXUIElement) -> [AXUIElement] {
+            Self.attribute(e,kAXChildrenAttribute) as? [AXUIElement] ?? []
+        }
+        guard let bar = Self.element(appElement,kAXMenuBarAttribute) else { return nil }
+        let start = ProcessInfo.processInfo.systemUptime
+        for root in children(bar).prefix(12) {
+            guard ProcessInfo.processInfo.systemUptime - start < 0.20 else { return nil }
+            guard let menu = children(root).first else { continue }
+            var copy = false, paste: AXUIElement?
+            for item in children(menu).prefix(48) {
+                guard ProcessInfo.processInfo.systemUptime - start < 0.20 else { return nil }
+                guard let c = Self.attribute(item,kAXMenuItemCmdCharAttribute) as? String,
+                      ["c","v"].contains(c.lowercased()),
+                      (Self.attribute(item,kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue == 0 else { continue }
+                if c.lowercased() == "c" { copy = true }
+                else if Self.bool(item,kAXEnabledAttribute) == true { paste = item }
+                if copy, let paste { return paste }
+            }
+        }
+        return nil
+    }
+
+    private func postPaste() throws {
+        let source = CGEventSource(stateID:.privateState)
+        guard let down = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:true),
+              let up = CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:false) else {
+            throw DeliveryError.unconfirmed
+        }
+        down.flags = .maskCommand; up.flags = .maskCommand
+        stopWatchingInput()
+        down.postToPid(application.processIdentifier); up.postToPid(application.processIdentifier)
     }
 
     private func canVerify(_ text: String) -> Bool {
@@ -264,27 +480,44 @@ final class DraftDestination: NSObject {
         return (returned as? String) == text
     }
 
+    private func supportsNativeInsertion(_ field: AXUIElement) -> Bool {
+        guard caret != nil, let role = Self.attribute(field,kAXRoleAttribute) as? String else { return false }
+        guard [kAXTextAreaRole,kAXTextFieldRole].contains(role),
+              Self.bool(field,"AXDOMContentEditable") != true else { return false }
+
+        var node: AXUIElement? = field
+        for _ in 0..<16 {
+            guard let e = node else { break }
+            if Self.attribute(e,kAXRoleAttribute) as? String == "AXWebArea" { return false }
+            node = Self.element(e,kAXParentAttribute)
+        }
+        var writable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute as CFString,&writable) == .success && writable.boolValue
+    }
+
     private func typeWithoutClipboard(_ text: String) async throws -> Receipt {
         try verifyDestination()
-        // Native single-line controls can implement text insertion directly. Web editors
-        // need their normal input events so their form state receives the change.
-        if let editor, caret != nil, Self.attribute(editor,kAXRoleAttribute) as? String == kAXTextFieldRole {
-            var current: AXUIElement? = editor
-            var web = false
-            for _ in 0..<16 {
-                guard let e = current else { break }
-                if Self.attribute(e,kAXRoleAttribute) as? String == "AXWebArea" { web = true; break }
-                current = Self.element(e,kAXParentAttribute)
-            }
-            var writable = DarwinBoolean(false)
-            if !web, AXUIElementIsAttributeSettable(editor,kAXSelectedTextAttribute as CFString,&writable) == .success,
-               writable.boolValue, AXUIElementSetAttributeValue(editor,kAXSelectedTextAttribute as CFString,text as CFString) == .success {
+        #if SAYTHRU_LITE || SAYTHRU_COMBINED
+        usedDirectInput = true
+        #endif
+        if let editor, supportsNativeInsertion(editor) {
+            try verifyDestination()
+            let write = AXUIElementSetAttributeValue(editor,kAXSelectedTextAttribute as CFString,text as CFString)
+            // An unresponsive editor can apply a write after the AX timeout.
+            // Fall back to key events only after a definitive refusal.
+            switch write {
+            case .attributeUnsupported, .notImplemented:
+                break
+            case .success, .cannotComplete:
                 stopWatchingInput()
                 for _ in 0..<6 {
                     if sameWindow(), canVerify(text) { return .verified }
                     try await Task.sleep(nanoseconds:40_000_000)
                 }
+                if write == .cannotComplete { throw DeliveryError.unconfirmed }
                 return .typed
+            default:
+                throw DeliveryError.unconfirmed
             }
         }
         // Post Unicode text only. The events never use a Return key or send command.
@@ -310,7 +543,21 @@ final class DraftDestination: NSObject {
         try pack()
         try verifyDestination()
         stopWatchingInput()
-        for (down,up) in packets {
+        for (index, packet) in packets.enumerated() {
+            let (down, up) = packet
+            // A field can auto-advance inside the same window. Don't leak
+            // the remaining chunks into the new field (including passwords).
+            if index > 0 {
+                try await Task.sleep(nanoseconds: 5_000_000)
+                let focus = Self.element(appElement, kAXFocusedUIElementAttribute)
+                let current = try Self.checkedEditor(focus)
+                if let editor {
+                    guard let current, CFEqual(editor, current) else { throw DeliveryError.unconfirmed }
+                } else {
+                    guard let fallbackFocus, let focus, CFEqual(fallbackFocus, focus),
+                          current == nil, hasTextAnchor else { throw DeliveryError.unconfirmed }
+                }
+            }
             guard sameWindow(), !IsSecureEventInputEnabled() else { throw DeliveryError.unconfirmed }
             down.postToPid(application.processIdentifier); up.postToPid(application.processIdentifier)
         }

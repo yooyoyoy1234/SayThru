@@ -22,7 +22,7 @@ import Foundation
                 }
                 let mono = route.microphoneBuffer(buffer)!
                 precondition(mono.format.channelCount == 1 && mono.frameLength == 512)
-                precondition(route.selected == active && route.peak == 0.18)
+                precondition(route.selected == active && route.peak == 0.18 && route.currentPeak == 0.18)
                 withExtendedLifetime(mono) {
                     for i in 0..<512 {
                         precondition(mono.floatChannelData![0][i] == samples[active][i * buffer.stride])
@@ -31,6 +31,7 @@ import Foundation
                 // With both real inputs silent, playback loopback must stay out of dictation.
                 for i in 0..<512 { samples[active][i * buffer.stride] = 0 }
                 let silent = route.microphoneBuffer(buffer)!
+                precondition(route.currentPeak == 0 && route.peak == 0.18)
                 withExtendedLifetime(silent) { precondition(silent.floatChannelData![0][50] == 0) }
             }
         }
@@ -40,6 +41,21 @@ import Foundation
         single.floatChannelData![0].initialize(repeating: 0.25, count: 32)
         let route = SpeechMicrophoneChannels(format: monoFormat, preferred: [])!
         precondition(route.microphoneBuffer(single) === single && route.peak == 0.25)
-        print("Passed single-channel and four-channel physical inputs, both layouts, no loopback")
+        print("Passed single-channel and four-channel physical inputs, both layouts, live peak, no loopback")
+        var final = HoldRecording.Transcript()
+        final.append("聽", start: 0, end: 1)
+        final.append("聽日", start: 0, end: 1)
+        final.append("聽日", start: 1, end: 2)
+        precondition(final.text == "聽日聽日")
+        let silent = HoldRecording.Block(samples: [Float](repeating: 0, count: 1_600), rate: 16_000)
+        let speech = HoldRecording.Block(samples: [Float](repeating: 0.1, count: 1_600), rate: 16_000)
+        let pause = Array(repeating: silent, count: 40)
+        precondition(!final.missedAudio(pause, duration: 4))
+        precondition(!final.missedAudio(pause + [speech], duration: 4.1))
+        precondition(final.missedAudio(pause + [speech, speech, speech], duration: 4.3))
+        var tail = HoldRecording.Transcript()
+        tail.append("結尾", start: 3, end: 4)
+        precondition(tail.missedAudio([speech, speech, speech] + pause, duration: 4.3))
+        print("Passed final-range replacement, intentional repeats, lost head/tail, silence and short peak")
     }
 }

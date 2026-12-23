@@ -3,14 +3,98 @@ import ApplicationServices
 import OSLog
 import AVFoundation
 import Speech
+import Vision
 
 @MainActor
 private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Phase { case idle, recording, working }
+#if SAYTHRU_COMBINED
+    private lazy var lite = Lite()
+    private let native = GlobalDictationCompatibility()
+    private var liteReady = false
+    private var conflictingShortcuts: RelayBindings?
+    private let firstRun = FirstRun()
+    private let voicePanel = VoicePanel()
+    private var voiceWanted: Bool { defaults.object(forKey:"voiceWanted") as? Bool ?? languagesChosen }
+    private var awaitingTrial = false
+    private var enablingTranslation = false
+    @objc private func frontChanged() {
+        if status != nil && idle {
+            if languagesChosen && !keys.isListening && CGPreflightListenEventAccess() { configureMonitors() }
+            refreshStatus()
+        }
+    }
+    private var translationSetup = false
+    private var idle: Bool { phase == .idle && !lite.busy }
+    private func prepareGuide() {
+        firstRun.prepare(dictation:lite.spokenID,spoken:spokenLocale.identifier,
+            shortcut:{ [weak self] mode in
+                guard let self else { return "" }
+                return mode == .dictate ? lite.shortcutTitle : keys.bindings.title(for:1)
+            },edit:{ [weak self] in self?.showShortcuts() },
+            start:{ [weak self] mode, locale in self?.beginSetup(mode,locale:locale) })
+    }
+    @objc private func guide() {
+        guard idle else { return }
+        prepareGuide()
+        firstRun.show()
+    }
+    @objc private func setupDictation() { prepareGuide(); firstRun.setup(.dictate); firstRun.show() }
+    @objc private func setupTranslation() { prepareGuide(); firstRun.setup(.translate); firstRun.show() }
+    private func beginSetup(_ mode: FirstRun.Mode, locale:String?) {
+        translationSetup = false
+        awaitingTrial = false
+        enablingTranslation = false
+        if mode == .dictate, let locale {
+            lite.setLanguage(locale)
+            defaults.set(true,forKey:"voiceWanted")
+            defaults.set(true,forKey:"languagesChosen")
+            awaitingTrial = true
+            enableTranslation()
+        } else {
+            if !languagesChosen { defaults.set(false,forKey:"voiceWanted") }
+            if mode == .translate {
+                translationSetup = true
+                welcome.cancelled = { [weak self] in self?.translationSetup = false }
+                var suggested = targets
+                if defaults.string(forKey:"voiceTargetLanguage") == nil && defaults.string(forKey:"targetLanguage") == nil,
+                   let locale, ["zh","yue"].contains(Locale(identifier:locale).language.languageCode?.identifier) {
+                    suggested.voice = "en"
+                }
+                welcome.show(suggested,spokenOverride:locale)
+            } else if let locale {
+                let old = targets
+                TranslationTargets(screen:locale,voice:old.voice).save(to:defaults)
+                defaults.set(true,forKey:"languagesChosen")
+                if old.screen != locale { liveScreen.targetChanged() }
+                configureMonitors()
+                refreshStatus()
+                if mode == .screen { startLiveScreen() }
+                else { openVoiceFile() }
+            }
+        }
+    }
+    private func labelForLanguage(_ code:String) -> String {
+        LanguageCatalog.exact(code)?.displayName ?? code
+    }
+    @objc private func toggleNative() {
+        if native.isEnabled { native.disable() } else { native.enable() }
+        defaults.set(native.isEnabled, forKey: "nativeOptionSwitch")
+        refreshStatus()
+    }
+#endif
     // Diagnostic milestones contain no audio, transcript, destination or key events.
     private let log = Logger(subsystem: "local.codexskills.dictationrelay", category: "Dictation")
     private let defaults = UserDefaults.standard
     private let speech = HoldSpeech()
+    private lazy var profiles = AppLanguages(defaults:defaults)
+    private lazy var personalPanel = PersonalSettings()
+    private lazy var updates = ReleaseCheck { [weak self] in self?.refreshStatus() }
+    private var regionApp: String?
+    private var recordingWords = try! PersonalWords()
+    private var frontID: String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+    private var copyDraft: Bool { defaults.object(forKey:"copyDraft") as? Bool ?? true }
+    private var recordingCopy = true
     private lazy var keys = RightHandShortcut(onDown: { [weak self] in self?.pressed() },
         onUp: { [weak self] in self?.released() }, onCancel: { [weak self] in self?.cancelRecording() },
         onScreen: { [weak self] in self?.toggleLiveScreen() },
@@ -53,7 +137,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.string(forKey: "screenSourceLanguage").flatMap { $0.isEmpty ? nil : Locale(identifier: $0) }
     }
     private var pendingURL: URL?
-    private lazy var voiceMessages: VoiceMessageWindow = VoiceMessageWindow(target: { [unowned self] in LanguageCatalog.target(self.targets.screen) },
+    private lazy var voiceMessages: VoiceMessageWindow = VoiceMessageWindow(target: { [unowned self] inChat in LanguageCatalog.target(self.profiles.targets(inChat ? WhatsAppVoiceButton.whatsApp : nil).screen) },
         changed: { [weak self] in self?.voiceMessageChanged() })
     private lazy var whatsAppVoice: WhatsAppVoiceButton = WhatsAppVoiceButton(selected: { [weak self] note in
         self?.incomingVoice.manuallySelected(note); self?.voiceMessages.translate(note)
@@ -61,14 +145,17 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         problem: { [weak self] in self?.showVoiceNotice($0) })
     private lazy var incomingVoice = IncomingVoiceMonitor(available:{ [weak self] in
         guard let self else { return false }
+#if SAYTHRU_COMBINED
+        guard !lite.busy else { return false }
+#endif
         return !voiceMessages.busy && !whatsAppVoice.selecting && phase == .idle && !liveScreen.selecting && screenTranslation.activity == nil
     },captionCovers:{ [weak self] point in self?.voiceMessages.captionCovers(point) ?? false },
       deliver:{ [weak self] note,since in self?.voiceMessages.translate(note,newerThan:since) })
     private var voiceNotice: NSPopover?
-    private lazy var screenTranslation = ScreenTranslation(target: { [unowned self] in LanguageCatalog.target(self.targets.screen) },
+    private lazy var screenTranslation = ScreenTranslation(target: { [unowned self] in LanguageCatalog.target(self.profiles.targets(self.frontID).screen) },
         source: { [unowned self] in self.screenSource },
         changed: { [weak self] in self?.refreshStatus() })
-    private lazy var liveScreen = LiveScreenTranslation(target: { [unowned self] in LanguageCatalog.target(self.targets.screen) },
+    private lazy var liveScreen = LiveScreenTranslation(target: { [unowned self] in LanguageCatalog.target(self.profiles.targets(self.regionApp).screen) },
         source: { [unowned self] in self.screenSource },
         changed: { [weak self] in self?.refreshStatus() })
     private var revisionMode: RevisionMode {
@@ -113,7 +200,27 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         ScreenReader.prepare()
+#if SAYTHRU_COMBINED
+        let previous = UserDefaults(suiteName: "app.saythru.lite")
+        let hold = previous?.string(forKey:"hold").flatMap(LiteKey.init(rawValue:)) ?? .rightCommand
+        defaults.register(defaults: ["hold": hold.rawValue,
+                                     "spoken": previous?.string(forKey:"spoken") ?? systemSpeech,
+                                     "nativeOptionSwitch": true])
+#endif
         keys.configure(RelayBindings.load(defaults))
+#if SAYTHRU_COMBINED
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(frontChanged),name:NSWorkspace.didActivateApplicationNotification,object:nil)
+        if CommandLine.arguments.contains("--refresh-grant") {
+            awaitingTrial = CommandLine.arguments.contains("--practice")
+            enablingTranslation = CommandLine.arguments.contains("--voice-setup")
+            if awaitingTrial { prepareGuide() }
+        }
+        lite.dictationKeys.configure(lite.dictationKey.binding)
+        if let row = keys.bindings.conflict(with:lite.dictationKey) {
+            conflictingShortcuts = keys.bindings
+            keys.configure(keys.bindings.clearing(row:row))
+        }
+#endif
         keys.onExtraOriginal = { [weak self] in
             guard let self, self.phase == .idle else { return false }
             self.pressed(original: true)
@@ -123,27 +230,44 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildRecovery()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         refreshStatus()
+        updates.start()
         whatsAppVoice.start()
         voiceMessages.retryAutomatic = { [weak self] note in self?.incomingVoice.retry(note) ?? false }
         incomingVoice.restore()
         refreshStatus()
+#if SAYTHRU_COMBINED
+        if languagesChosen {
+            configureMonitors()
+            if voiceWanted { enableTranslation() }
+        } else { guide() }
+#else
         if languagesChosen {
             configureMonitors()
             enableTranslation()
         } else {
             showLanguages()
         }
+#endif
         if let url = pendingURL { pendingURL = nil; application(NSApp, open: [url]) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+#if SAYTHRU_COMBINED
+        if !hasVisibleWindows && idle { guide() }
+#else
         if !hasVisibleWindows { showLanguages() }
+#endif
         return true
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if status != nil && languagesChosen { configureMonitors() }
+        if status != nil && languagesChosen { configureMonitors(); refreshStatus() }
     }
     func applicationWillTerminate(_ notification: Notification) {
+#if SAYTHRU_COMBINED
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        native.disable()
+        if liteReady { lite.applicationWillTerminate(notification) }
+#endif
         incomingVoice.stop(); whatsAppVoice.stop(); voiceMessages.cancel()
         activation?.cancel(); pendingPrivacyCheck?.invalidate()
         liveScreen.stop(); screenTranslation.cancel(); keys.stop(); recordingLimit?.cancel(); job?.cancel(); speech.cancel()
@@ -153,6 +277,9 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = keys.start()
     }
     private func enableTranslation() {
+#if SAYTHRU_COMBINED
+        guard voiceWanted else { return }
+#endif
         guard activation == nil else { return }
         activation = Task { [weak self] in
             guard let self else { return }
@@ -179,7 +306,11 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 hint.stringValue = error.localizedDescription
                 activity = "請完成語音授權"
                 refreshStatus()
+#if SAYTHRU_COMBINED
+                if enablingTranslation { setupTranslation() } else { setupDictation() }
+#else
                 showSettings()
+#endif
             }
         }
     }
@@ -188,7 +319,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard waitingForPrivacy else { return false }
         if !AXIsProcessTrusted() {
             sawMissingAccessibility = true
-            privacyStatus("請開裝置控制", hint: "請喺 macOS「裝置控制和資料取用權限」（輔助使用）開啟 Codex Dictation Relay。")
+            privacyStatus("請開裝置控制", hint: "請喺 macOS「裝置控制和資料取用權限」（輔助使用）開啟 SayThru。")
             return false
         }
         if !keys.start() {
@@ -197,7 +328,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     requestedInputMonitoring = true
                     _ = CGRequestListenEventAccess()
                 }
-                privacyStatus("請開輸入監察", hint: "波形選單 → 權限與快捷鍵 → 輸入監察，開啟 Codex Dictation Relay。")
+                privacyStatus("請開輸入監察", hint: "波形選單 → 權限與快捷鍵 → 輸入監察，開啟 SayThru。")
                 return false
             }
             if sawMissingAccessibility, !requestedRelaunch, !ProcessInfo.processInfo.arguments.contains("--refresh-grant"),
@@ -205,34 +336,65 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // macOS can keep pre-approval keyboard access cached in this process.
                 // Start a fresh instance only once, after the OS confirms the actual grant.
                 requestedRelaunch = true
-                privacyStatus("正在載入新授權", hint: "裝置控制已批准，正在重新開啟聽寫翻譯。")
+                privacyStatus("正在載入新授權", hint: "裝置控制已批准，正在重新開啟 SayThru。")
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true
                 configuration.activates = false
                 configuration.arguments = ["--refresh-grant"]
+#if SAYTHRU_COMBINED
+                if awaitingTrial { configuration.arguments.append("--practice") }
+                if enablingTranslation { configuration.arguments.append("--voice-setup") }
+#endif
                 NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { running, _ in
                     Task { @MainActor in
                         if let running, !running.isTerminated, running.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                             NSApp.terminate(nil)
                         } else {
-                            self.privacyStatus("請重開聽寫翻譯", hint: "裝置控制已批准。請退出再開「聽寫翻譯」。")
+                            self.privacyStatus("請重開 SayThru", hint: "裝置控制已批准。請退出再開「SayThru」。")
                         }
                     }
                 }
             } else if !requestedRelaunch {
-                privacyStatus("請重開聽寫翻譯", hint: "已授權但快捷鍵未啟動。請退出再開「聽寫翻譯」。")
+                privacyStatus("請重開 SayThru", hint: "已授權但快捷鍵未啟動。請退出再開「SayThru」。")
             }
             return false
         }
         pendingPrivacyCheck?.invalidate(); pendingPrivacyCheck = nil
         waitingForPrivacy = false
         defaults.set(true,forKey:"holdTranslationSetupV3")
+#if SAYTHRU_COMBINED
+        if !liteReady {
+            liteReady = true
+            lite.allowed = { [weak self] in
+                guard let self else { return false }
+                return phase == .idle && !liveScreen.selecting && screenTranslation.activity == nil && !whatsAppVoice.selecting
+            }
+            lite.updated = { [weak self] in self?.refreshStatus() }
+            lite.trialActive = { [weak self] in self?.firstRun.testing == true }
+            lite.trialResult = { [weak self] text in self?.firstRun.display(text) }
+            lite.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        }
+        if defaults.bool(forKey:"nativeOptionSwitch") { native.enable() }
+        if enablingTranslation {
+            enablingTranslation = false
+            let key = keys.bindings.title(for:1)
+            voicePanel.present(RelayUI.text(key.isEmpty || keys.unavailableRows.contains(1) ? "Check shortcuts" : "Voice input is ready"),note:key,seconds:5)
+        }
+        if awaitingTrial {
+            awaitingTrial = false
+            if lite.ready { firstRun.trial() }
+            else { showShortcuts() }
+        }
+#endif
         if keys.unavailableRows.isEmpty { log.notice("Shortcut ready") }
         else { log.notice("Some shortcuts unavailable") }
         hint.stringValue = ""
         activity = ""; refreshStatus()
         if preferences.isVisible {
             preferences.orderOut(nil)
+#if SAYTHRU_COMBINED
+            if firstRun.window.isVisible { return true }
+#endif
             if NSApp.isActive { NSApp.hide(nil) }
         }
         return true
@@ -240,21 +402,27 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func privacyStatus(_ title: String, hint message: String) {
         guard activity != title else { return }
         activity = title
-        hint.stringValue = message
+        hint.stringValue = RelayUI.text(message)
         refreshStatus()
     }
     private func refreshStatus() {
         let symbol = phase == .recording ? "mic.fill" : (phase == .working ? "ellipsis.circle" : "waveform")
-        status.button?.image = NSImage(systemSymbolName:symbol, accessibilityDescription:"聽寫翻譯")
+        status.button?.image = NSImage(systemSymbolName:symbol, accessibilityDescription:Bundle.main.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String)
         let liveStatus = liveScreen.selecting ? "圈選範圍" : (liveScreen.running ? "範圍翻譯中" : "")
         let statusText = screenTranslation.activity ?? (!activity.isEmpty ? activity : liveStatus)
-        status.button?.title = statusText.isEmpty ? "" : " " + statusText
+        status.button?.title = statusText.isEmpty ? "" : " " + RelayUI.text(statusText)
+#if SAYTHRU_COMBINED
+        if liteReady && !lite.combinedTitle.isEmpty && phase == .idle { status.button?.title = " " + lite.combinedTitle }
+#endif
         let screen = keys.bindings.screenTitle
         let voice = keys.bindings.title(for: 1)
         screenKeys.stringValue = screen.isEmpty ? RelayUI.text("Select screen region…") : screen
         speechKeys.stringValue = voice.isEmpty ? "—" : voice
         status.button?.toolTip = RelayUI.text("Screen translation") + "  " + screenKeys.stringValue
         let menu = NSMenu()
+#if SAYTHRU_COMBINED
+        buildMenu(menu,voice:voice)
+#else
         if !keys.unavailableRows.isEmpty {
             let names = keys.unavailableRows.map { keys.bindings.title(for: $0) }.joined(separator: ", ")
             let item = menu.addItem(withTitle: RelayUI.text("Shortcut unavailable. Choose another combination.") + " " + names,
@@ -305,6 +473,10 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         file.target = self; file.isEnabled = !voiceMessages.busy
         let quick = menu.addItem(withTitle: RelayUI.text("Translation languages") + "…", action: #selector(showLanguages), keyEquivalent: "")
         quick.target = self
+        menu.addItem(withTitle:RelayUI.text("App languages & vocabulary") + "…",action:#selector(showPersonal),keyEquivalent:"").target = self
+        let clipboard = menu.addItem(withTitle:RelayUI.text("Keep a copy of voice drafts on the clipboard"),action:#selector(toggleCopy),keyEquivalent:"")
+        clipboard.state = copyDraft ? .on : .off; clipboard.target = self
+        menu.addItem(updates.menu())
         let shortcuts = menu.addItem(withTitle: RelayUI.text("Keyboard shortcuts") + "…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         shortcuts.isEnabled = phase == .idle && !liveScreen.selecting
@@ -325,8 +497,93 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle:RelayUI.text("Quit"), action:#selector(quitApp),keyEquivalent:"")
         quit.target = self
+#endif
         status.menu = menu
     }
+#if SAYTHRU_COMBINED
+    private func buildMenu(_ menu:NSMenu,voice:String) {
+        let t = RelayUI.text
+        menu.autoenablesItems = false
+        @discardableResult func row(_ name:String,_ action:Selector? = nil,_ image:String? = nil,in parent:NSMenu? = nil) -> NSMenuItem {
+            let item = (parent ?? menu).addItem(withTitle:name,action:action,keyEquivalent:"")
+            item.target = self
+            if let image { item.image = NSImage(systemSymbolName:image,accessibilityDescription:nil) }
+            return item
+        }
+        func group(_ name:String,_ image:String,in parent:NSMenu? = nil) -> NSMenu {
+            let child = NSMenu()
+            child.autoenablesItems = false
+            row(name,nil,image,in:parent).submenu = child
+            return child
+        }
+        let conflicts = conflictingShortcuts != nil || !keys.unavailableRows.isEmpty || !lite.dictationKeys.unavailableRows.isEmpty
+        let state = conflicts ? t("Check shortcuts") : !activity.isEmpty ? t(activity) :
+            (!lite.combinedTitle.isEmpty ? lite.combinedTitle : lite.ready ? t("Ready") : t("Get started"))
+        row("SayThru   ·   " + state,conflicts ? #selector(showShortcuts) : #selector(guide),"waveform")
+        if !deliveryNote.isEmpty { row(t(deliveryNote)).isEnabled = false }
+        if let recordingIssue { row(t(recordingIssue)).isEnabled = false }
+        if !liveScreen.notice.isEmpty { row(t(liveScreen.notice)).isEnabled = false }
+        if waitingForPrivacy || (voiceWanted && !hasSpeechPermission) {
+            group(t("Permissions & shortcuts"),"checkmark.shield").delegate = self
+            row(t("Recheck access"),#selector(recheckAccess),"exclamationmark.circle")
+        }
+        menu.addItem(.separator())
+        if liteReady {
+            let dictation = row(t("Dictation") + " · " + lite.spokenName + "    " + lite.shortcutTitle,nil,"mic")
+            lite.combinedMenu.supermenu?.items.first(where: { $0.submenu === lite.combinedMenu })?.submenu = nil
+            dictation.submenu = lite.combinedMenu
+        } else { row(t("Dictation") + "…",#selector(setupDictation),"mic") }
+        let pair = profiles.targets(frontID)
+        let voiceKey = keys.unavailableRows.contains(1) || voice.isEmpty ? t("No shortcut") : voice
+        row(t("Voice translation") + " · " + FirstRun.name(spokenLocale) + " → " + labelForLanguage(pair.voice) + "    " + voiceKey,
+            liteReady ? #selector(showLanguages) : #selector(setupTranslation),"globe").isEnabled = idle
+        let regionKey = keys.isListening ? [2,3].filter { !keys.unavailableRows.contains($0) }.map { keys.bindings.title(for:$0) }.filter { !$0.isEmpty }.joined(separator:" / ") : ""
+        let region = group(t("Screen translation") + " · " + labelForLanguage(pair.screen) + (regionKey.isEmpty ? "" : "    " + regionKey),"viewfinder")
+        if regionKey.isEmpty {
+            let access = row(t("Input monitoring") + " · " + t("Check access"),#selector(openPrivacy(_:)),in:region)
+            access.representedObject = "ListenEvent"
+            if keys.isListening {
+                access.title = t("Keyboard shortcuts") + "…"
+                access.action = #selector(showShortcuts)
+            }
+        }
+        if liveScreen.running || liveScreen.selecting {
+            row(t("Stop screen translation"),#selector(stopLiveScreen),"stop.circle")
+        }
+        row(t("Select screen region…"),#selector(startLiveScreen),in:region).isEnabled = idle && !liveScreen.selecting && screenTranslation.activity == nil
+        row(t("Translate a screenshot…"),#selector(translateScreen),in:region).isEnabled = idle && screenTranslation.activity == nil && !liveScreen.running && !liveScreen.selecting
+        if liveScreen.running { row(t("Read full translation…"),#selector(readLive),in:region) }
+        if liveScreen.needsAccount { row(t("Allow Codex for new text in this area"),#selector(allowLiveAccount),in:region) }
+        if liveScreen.canRetry { row(t("Retry missing translations"),#selector(retryLive),in:region) }
+        let audio = group(t("Voice message translation"),"headphones")
+        row(t("Translate a WhatsApp voice message…"),#selector(pickVoiceMessage),in:audio).isEnabled = !voiceMessages.busy
+        row(t("Open audio file…"),#selector(openVoiceFile),in:audio).isEnabled = !voiceMessages.busy
+        if voiceMessages.hasResult { row(t("Show voice message translation"),#selector(showVoiceMessage),in:audio) }
+        row(t("Automatically translate new WhatsApp voice messages"),#selector(toggleIncomingVoice),in:audio).state = incomingVoice.enabled ? .on : .off
+        row(t("Open WhatsApp voice message folder"),#selector(openVoiceFolder),in:audio)
+        if let retry = lite.retryItem() { retry.isEnabled = idle; menu.addItem(retry) }
+        if !savedResult.isEmpty || !pendingSource.isEmpty {
+            row(t("Show last result…"),#selector(showRecovery),"clock")
+            if !savedResult.isEmpty { row(t("Retry paste"),#selector(retryTranslation)).isEnabled = idle }
+            row(t("Copy last result"),#selector(copyResult),"doc.on.doc").isEnabled = idle
+        }
+        menu.addItem(.separator())
+        if let favourites = welcome.favouritesItem() { favourites.isEnabled = idle; menu.addItem(favourites) }
+        row(t("Translation languages") + "…",#selector(showLanguages),"character.bubble").isEnabled = idle
+        row(t("Keyboard shortcuts") + "…",#selector(showShortcuts),"keyboard").isEnabled = idle && !liveScreen.selecting
+        let options = group(t("Settings"),"gearshape")
+        row(t("More settings…"),#selector(showSettings),in:options)
+        row(t("App languages & vocabulary") + "…",#selector(showPersonal),in:options)
+        row(t("Keep a copy of voice drafts on the clipboard"),#selector(toggleCopy),in:options).state = copyDraft ? .on : .off
+        if liteReady { row(t("Codex · Switch input source for Right Option"),#selector(toggleNative),in:options).state = native.isEnabled ? .on : .off }
+        group(t("Permissions & shortcuts"),"checkmark.shield",in:options).delegate = self
+        row(t("Get started"),#selector(guide),in:options)
+        options.addItem(updates.menu())
+        menu.addItem(.separator())
+        if liteReady { menu.addItem(lite.pauseItem(enabled:idle)) }
+        row(t("Quit"),#selector(quitApp))
+    }
+#endif
     // Read permissions only when this submenu opens. No screen or audio is captured.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -343,7 +600,11 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         entry("Input monitoring", ready: CGPreflightListenEventAccess(), pane: "ListenEvent")
         entry("Screen recording (optional)", ready: CGPreflightScreenCaptureAccess(), pane: "ScreenCapture")
         menu.addItem(.separator())
-        let keyStatus = keys.isListening && CGPreflightListenEventAccess() && keys.unavailableRows.isEmpty ? "Shortcuts active" : "Check shortcuts"
+        var shortcutsReady = keys.isListening && CGPreflightListenEventAccess() && keys.unavailableRows.isEmpty
+#if SAYTHRU_COMBINED
+        shortcutsReady = shortcutsReady && conflictingShortcuts == nil && (!voiceWanted || lite.ready)
+#endif
+        let keyStatus = shortcutsReady ? "Shortcuts active" : "Check shortcuts"
         let keyItem = menu.addItem(withTitle: RelayUI.text(keyStatus), action: #selector(showShortcuts), keyEquivalent: "")
         keyItem.target = self
         keyItem.isEnabled = phase == .idle
@@ -360,7 +621,11 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func recheckAccess() {
         guard phase == .idle else { return }
+#if SAYTHRU_COMBINED
+        guard voiceWanted else { configureMonitors(); refreshStatus(); return }
+#else
         guard languagesChosen else { showLanguages(); return }
+#endif
         configureMonitors()
         refreshStatus()
         enableTranslation()
@@ -400,8 +665,21 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func showVoiceMessage() { voiceMessages.showLast() }
     @objc private func openVoiceFile() { voiceMessages.chooseFile() }
+    @objc private func showPersonal() {
+        personalPanel.show { [weak self] in
+            guard let self else { return }
+            recentSpeech = RecentSpeech(); liveScreen.targetChanged(); refreshStatus()
+        }
+    }
+    @objc private func toggleCopy() {
+        defaults.set(!copyDraft,forKey:"copyDraft"); refreshStatus()
+    }
     @objc private func startLiveScreen() {
+#if SAYTHRU_COMBINED
+        guard !lite.busy else { return }
+#endif
         guard phase == .idle, screenTranslation.activity == nil else { return }
+        regionApp = frontID
         liveScreen.select()
     }
     private func toggleLiveScreen() {
@@ -428,14 +706,14 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func readLive() {
         if reading == nil {
             let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:560,height:320),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
-            panel.title = "範圍譯文"; panel.isReleasedWhenClosed = false; panel.center()
+            panel.title = RelayUI.text("範圍譯文"); panel.isReleasedWhenClosed = false; panel.center()
             let scroll = NSScrollView(); scroll.hasVerticalScroller = true
             readingText.isEditable = false; readingText.isRichText = false; readingText.isVerticallyResizable = true
             readingText.autoresizingMask = [.width]; readingText.textContainer?.widthTracksTextView = true
             readingText.font = .systemFont(ofSize:16); readingText.textContainerInset = NSSize(width:14,height:12)
             scroll.documentView = readingText; panel.contentView = scroll; reading = panel
         }
-        readingText.string = liveScreen.fullText.isEmpty ? "等候所選範圍出現文字…" : liveScreen.fullText
+        readingText.string = liveScreen.fullText.isEmpty ? RelayUI.text("等候所選範圍出現文字…") : liveScreen.fullText
         NSApp.activate(ignoringOtherApps:true); reading?.makeKeyAndOrderFront(nil)
     }
     @objc private func retryLive() { liveScreen.retryMissing() }
@@ -446,12 +724,21 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quitApp() { NSApp.terminate(nil) }
 
     private func pressed(original: Bool = false) {
+#if SAYTHRU_COMBINED
+        native.translationGestureBegan()
+        guard idle else { return }
+        guard voiceWanted else { setupTranslation(); return }
+#endif
         guard phase == .idle, screenTranslation.activity == nil, !liveScreen.selecting else { return }
         guard let startPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               startPID != ProcessInfo.processInfo.processIdentifier else { return }
         guard hasSpeechPermission else {
+#if SAYTHRU_COMBINED
+            setupTranslation()
+#else
             showSettings()
-            hint.stringValue = "首次使用請按「儲存設定」，允許咪高峰及語音辨識，之後再按住兩個掣。"
+            hint.stringValue = RelayUI.text("首次使用請按「儲存設定」，允許咪高峰及語音辨識，之後再按住兩個掣。")
+#endif
             return
         }
         recordingIssue = nil
@@ -464,11 +751,16 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingWindow = nil
         let id = activeRequest
         origin = nil; originIssue = ""
-        choice = LanguageCatalog.target(targets.voice)
+        choice = LanguageCatalog.target(profiles.targets(frontID).voice)
+        recordingWords = profiles.words
+        recordingCopy = copyDraft
         mayUseAccount = defaults.bool(forKey:"accountFallback")
         // Bind the destination to the gesture before microphone/device startup can delay it.
         do { origin = try DraftDestination.capture(expectedPID: startPID) }
         catch {
+            if let issue = error as? DraftDestination.DeliveryError, issue == .noEditor || issue == .selectedText {
+                recordingIssue = error.localizedDescription; refreshStatus(); return
+            }
             originIssue = error.localizedDescription
             let reason = (error as? DraftDestination.DeliveryError)?.rawValue ?? "unknown"
             log.notice("Could not capture destination: \(reason, privacy: .public)")
@@ -478,14 +770,26 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if recordingRevision != .off { recordingWindow = origin?.speechWindow }
         do {
-            try speech.begin(locale:recordingLocale) { [weak self] error in
+            try speech.begin(locale:recordingLocale, hints:recordingWords.hints) { [weak self] error in
                 Task { @MainActor in self?.speechFailed(error, request:id) }
             }
             phase = .recording
             log.notice("Recording began")
+#if SAYTHRU_COMBINED
+            let caption = FirstRun.name(recordingLocale) + (original ? "" : " → " + labelForLanguage(choice.name))
+            voicePanel.record(caption,limit:Int(speech.durationLimit),level:{ [weak self] in self?.speech.inputLevel ?? 0 },
+                              cancel:{ [weak self] in self?.cancelRecording() })
+#endif
             activity = "錄音中"; refreshStatus()
+            let durationLimit = speech.durationLimit
             recordingLimit = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: UInt64(HoldSpeech.maximumDuration * 1_000_000_000)) } catch { return }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64((durationLimit - 15) * 1_000_000_000))
+                    if let self, self.activeRequest == id, self.phase == .recording {
+                        self.activity = "錄音中 · 最後 15 秒"; self.refreshStatus()
+                    }
+                    try await Task.sleep(nanoseconds: 15_000_000_000)
+                } catch { return }
                 if let self, self.activeRequest == id, self.phase == .recording { self.released() }
             }
         } catch { speechFailed(error, request:id) }
@@ -503,11 +807,17 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelRecording() {
         guard phase == .recording else { return }
         activeRequest = UUID(); recordingLimit?.cancel(); speech.cancel()
+#if SAYTHRU_COMBINED
+        voicePanel.hide()
+#endif
         log.notice("Recording interrupted before release")
         origin = nil; phase = .idle; activity = "錄音已取消"; refreshStatus()
     }
 
     private func reportRecognitionIssue(_ error: Error) {
+#if SAYTHRU_COMBINED
+        voicePanel.present(RelayUI.text((error as? HoldSpeech.NoWords)?.title ?? "未能辨認語音"),seconds:4)
+#endif
         log.notice("Recognition ended without a usable result")
         hint.stringValue = error.localizedDescription
         recordingIssue = error.localizedDescription
@@ -518,18 +828,21 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func released() {
         guard phase == .recording else { return }
         phase = .working; recordingLimit?.cancel(); recordingLimit = nil
+#if SAYTHRU_COMBINED
+        voicePanel.present(RelayUI.text(recordingOriginal ? "Transcribing…" : "Translating…"))
+#endif
         log.notice("Recording ended for transcription")
         let id = activeRequest, target = choice, dest = origin, issue = originIssue, allow = mayUseAccount
         let sourceLocale = recordingLocale, mode = recordingRevision, window = recordingWindow, original = recordingOriginal
         let tone = recordingTone
         let previous = mode == .off ? nil : recentSpeech.previous(in: window)
         origin = nil
-        activity = "翻譯中"; refreshStatus()
+        activity = original ? "出字中" : "翻譯中"; refreshStatus()
         job = Task { [weak self] in
             guard let self else { return }
             var transcript = ""
             do {
-                transcript = try await speech.end()
+                transcript = recordingWords.correct(try await speech.end())
                 try Task.checkCancellation()
                 log.notice("Speech recognized")
                 let output = original ? SpeechRevision.Output(text: transcript, usedPlainFallback: false) :
@@ -543,19 +856,23 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     saveForRecovery(source:"",result:translated,choice:nil,note:issue,id:id); return
                 }
                 do {
-                    let receipt = try await dest.deliverInPlace(translated)
+                    let receipt = try await dest.deliverInPlace(translated, keepCopy:recordingCopy)
                     if mode != .off { recentSpeech.remember(transcript, in: window) }
                     switch receipt {
                     case .verified: log.notice("Translated draft verified")
-                    case .pasted: log.notice("Translated text supplied for Paste")
+                    case .dispatched, .pasted: log.notice("Paste dispatched")
                     case .typed: log.notice("Translated text dispatched to editor")
                     }
                     // Some editors accept Paste without exposing the inserted string.
                     // Keep a quiet in-memory backup without opening a window.
                     pendingSource = ""; pendingChoice = nil; pendingRevision = nil
                     savedResult = receipt == .verified ? "" : translated
+#if SAYTHRU_COMBINED
+                    if receipt == .verified { voicePanel.present(RelayUI.text("Inserted"),seconds:1.4) }
+                    else { offerTranslation() }
+#endif
                     recoveryText.string = savedResult
-                    recoveryNote.stringValue = "上次譯文"
+                    recoveryNote.stringValue = RelayUI.text("Translation")
                     retryButton.isHidden = true
                 }
                 catch {
@@ -581,18 +898,57 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activeRequest = UUID(); job = nil; phase = .idle; origin = nil; activity = ""
         refreshStatus()
     }
+#if SAYTHRU_COMBINED
+    private func offerTranslation() {
+        let translated = !savedResult.isEmpty
+        let primary: (String, () -> Void) = translated ?
+            ("Retry paste", { [weak self] in self?.retryTranslation() }) :
+            ("Show last result…", { [weak self] in self?.showRecovery() })
+        voicePanel.present(RelayUI.text("Draft kept"),note:RelayUI.text(translated ? "Check the text field before retrying." : "Translation failed. Your original text is available."),
+            buttons:[primary,("Copy",{ [weak self] in self?.copyResult() })],seconds:9)
+    }
+
+    // Only a deliberate click can send the retained translation to a new field.
+    @objc private func retryTranslation() {
+        guard idle, !savedResult.isEmpty else { return }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != ProcessInfo.processInfo.processIdentifier,
+              let target = try? DraftDestination.capture(expectedPID:pid) else {
+            voicePanel.present(RelayUI.text("請點入文字框"),seconds:3)
+            return
+        }
+        let value = savedResult, keep = copyDraft
+        phase = .working
+        voicePanel.hide()
+        refreshStatus()
+        job = Task { [weak self] in
+            guard let self else { return }
+            let receipt = try? await target.deliverInPlace(value,keepCopy:keep)
+            guard !Task.isCancelled else { return }
+            if receipt == .verified {
+                savedResult = ""
+                recoveryText.string = ""
+                voicePanel.present(RelayUI.text("Inserted"),seconds:1.4)
+            } else { offerTranslation() }
+            finish()
+        }
+    }
+#endif
     private func saveForRecovery(source: String, result: String, choice: LanguageChoice?, note: String, id: UUID, revision: TranslationInput? = nil) {
         guard activeRequest == id else { return }
         if result.isEmpty { log.notice("Transcript available for translation retry") }
         else { log.notice("Translation available for manual copy") }
         pendingSource = source; savedResult = result; pendingChoice = choice; pendingRevision = revision
-        retryButton.title = revision == nil ? "用 Codex 帳戶翻譯今次" : "用 Codex 修正今句及語境"
+        retryButton.title = RelayUI.text(revision == nil ? "Translate text with Codex" : "Use Codex to revise this text")
         recoveryText.string = result.isEmpty ? source : result
-        recoveryNote.stringValue = note + (result.isEmpty ? "" : " 你可以複製譯文。")
+        recoveryNote.stringValue = RelayUI.text(note) + (result.isEmpty ? "" : " " + RelayUI.text("Copy translation"))
         retryButton.isHidden = source.isEmpty
         finish()
         activity = result.isEmpty ? "待處理" : "譯文可複製"
         refreshStatus()
+#if SAYTHRU_COMBINED
+        offerTranslation()
+#endif
         // Keep the user's editor focused. The menu exposes the recoverable result.
     }
 
@@ -639,8 +995,8 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toneInput.setAccessibilityIdentifier("reply-tone")
         toneRow.addArrangedSubview(label(toneTitle))
         toneRow.addArrangedSubview(toneInput)
-        revisionInput.setAccessibilityLabel("聽寫譯文處理方式")
-        revisionInput.toolTip = "語境修正會參考同一個視窗最近五分鐘內，你上一句成功輸入嘅聽寫。"
+        revisionInput.setAccessibilityLabel(RelayUI.text("聽寫譯文處理方式"))
+        revisionInput.toolTip = RelayUI.text("語境修正會參考同一個視窗最近五分鐘內，你上一句成功輸入嘅聽寫。")
         revisionInput.target = self; revisionInput.action = #selector(revisionSelectionChanged)
         let locales = HoldSpeech.availableLocales.sorted { $0.identifier < $1.identifier }
         for loc in locales {
@@ -650,11 +1006,16 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hint.font = .systemFont(ofSize:12)
         screenSourceInput.addItem(withTitle: RelayUI.text("Detect automatically")); screenSourceInput.lastItem?.representedObject = ""
-        for code in ["en", "zh-Hant", "zh-Hans", "ja", "ko", "fr", "de", "es", "da", "it", "pt", "ru", "ar", "hi"] {
+        let existing = ["en", "zh-Hant", "zh-Hans", "ja", "ko", "fr", "de", "es", "da", "it", "pt", "ru", "ar", "hi"]
+        let available = (try? VNRecognizeTextRequest().supportedRecognitionLanguages()) ?? []
+        let extra = available.filter { code in
+            !existing.contains { ScreenText.recognitionLocale(Locale(identifier:$0),in:[code]) != nil }
+        }
+        for code in existing + extra {
             screenSourceInput.addItem(withTitle: localeNames.localizedString(forIdentifier: code) ?? code)
             screenSourceInput.lastItem?.representedObject = code
         }
-        screenSourceInput.setAccessibilityLabel("畫面原文語言")
+        screenSourceInput.setAccessibilityLabel(RelayUI.text("畫面原文語言"))
         let screenSettings = NSStackView(views: [label(RelayUI.text("Screen source language")), screenSourceInput])
         let speechSettings = NSStackView(views: [label(RelayUI.text("I speak")), spokenInput])
         let actions = NSStackView(views: [
@@ -674,6 +1035,17 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func showShortcuts() {
         guard phase == .idle else { return }
+#if SAYTHRU_COMBINED
+        guard idle else { return }
+        shortcutWindow.showCombined(keys,dictation:lite.dictationKeys,key:lite.dictationKey,review:conflictingShortcuts) { [weak self] next,key in
+            guard let self else { return }
+            next.save(defaults)
+            conflictingShortcuts = nil
+            lite.acceptShortcut(key)
+            firstRun.refreshKey()
+            refreshStatus()
+        }
+#else
         shortcutWindow.show(keys.bindings) { [weak self] next in
             guard let self else { return [] }
             let failed = self.keys.apply(next)
@@ -682,6 +1054,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.refreshStatus()
             return []
         }
+#endif
     }
     @objc private func selectFromSettings() {
         guard saveChoices() else { return }
@@ -689,6 +1062,10 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func showLanguages() {
         preferences.orderOut(nil)
+#if SAYTHRU_COMBINED
+        translationSetup = false
+        if !languagesChosen { defaults.set(false,forKey:"voiceWanted") }
+#endif
         welcome.show(targets)
     }
 
@@ -697,10 +1074,21 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         next.save(to: defaults)
         if defaults.string(forKey: "speechLocale") == nil { defaults.set(systemSpeech, forKey: "speechLocale") }
         defaults.set(true, forKey: "languagesChosen")
-        if next.voice != previous.voice { recentSpeech = RecentSpeech() }
+        recentSpeech = RecentSpeech()
+#if SAYTHRU_COMBINED
+        if translationSetup {
+            translationSetup = false
+            enablingTranslation = true
+            defaults.set(true,forKey:"voiceWanted")
+        }
+#endif
         if next.screen != previous.screen { liveScreen.targetChanged() }
         configureMonitors()
+#if SAYTHRU_COMBINED
+        if enablingTranslation || !hasSpeechPermission || waitingForPrivacy { enableTranslation() }
+#else
         if !hasSpeechPermission || waitingForPrivacy { enableTranslation() }
+#endif
         refreshStatus()
     }
     @objc private func showSettings() {
@@ -728,6 +1116,9 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func saveSettings() {
         guard saveChoices() else { return }
+#if SAYTHRU_COMBINED
+        if !voiceWanted { preferences.orderOut(nil); return }
+#endif
         enableTranslation()
     }
     private func saveChoices() -> Bool {
@@ -743,6 +1134,9 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let value = toneInput.selectedItem?.representedObject as? String, let tone = ReplyTone(rawValue: value) {
             defaults.set(tone.rawValue, forKey: "replyTone")
         }
+#if SAYTHRU_COMBINED
+        if !languagesChosen { defaults.set(false,forKey:"voiceWanted") }
+#endif
         next.save(to: defaults)
         if let locale = spokenInput.selectedItem?.representedObject as? String { defaults.set(locale,forKey:"speechLocale") }
         defaults.set(allowAccount.state == .on,forKey:"accountFallback")
@@ -755,7 +1149,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func buildRecovery() {
-        recovery = window("上次聽寫",width:500,height:285)
+        recovery = window(RelayUI.text("Show last result…"),width:500,height:285)
         recoveryNote.font = .systemFont(ofSize:13)
         recoveryText.isEditable = false; recoveryText.isRichText = false
         recoveryText.font = .systemFont(ofSize:15); recoveryText.autoresizingMask = [.width]
@@ -765,7 +1159,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scroll.documentView = recoveryText; scroll.heightAnchor.constraint(equalToConstant:100).isActive = true
         retryButton.title = "用 Codex 帳戶翻譯今次"; retryButton.target = self
         retryButton.action = #selector(retryAccount); retryButton.bezelStyle = .rounded
-        let row = NSStackView(views:[retryButton,NSButton(title:"複製",target:self,action:#selector(copyResult))])
+        let row = NSStackView(views:[retryButton,NSButton(title:RelayUI.text("Copy"),target:self,action:#selector(copyResult))])
         layout(recovery,[recoveryNote,scroll,row])
     }
     @objc private func showRecovery() {
@@ -773,9 +1167,10 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func copyResult() {
         let value = savedResult.isEmpty ? pendingSource : savedResult
-        guard phase == .idle, !value.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(value, forType: .string) else { return }
+        guard phase == .idle, !value.isEmpty, (try? DraftDestination.copyDraft(value)) != nil else { return }
+#if SAYTHRU_COMBINED
+        voicePanel.present(RelayUI.text("Copied"),seconds:1.5)
+#endif
         pendingSource = ""; savedResult = ""; pendingChoice = nil; pendingRevision = nil; recoveryText.string = ""
         recovery.orderOut(nil); activity = ""; refreshStatus()
     }

@@ -12,6 +12,7 @@ final class SpeechMicrophoneChannels {
     private let candidates: [Int]
     private(set) var selected: Int
     private(set) var peak: Float = 0
+    private(set) var currentPeak: Float = 0
 
     init?(format: AVAudioFormat, preferred: [Int]) {
         let count = Int(format.channelCount)
@@ -45,6 +46,7 @@ final class SpeechMicrophoneChannels {
               candidates.allSatisfy({ $0 < input.format.channelCount }) else { return nil }
         let frames = Int(input.frameLength), step = input.stride
         var currentPower: Float = 0, bestPower: Float = 0
+        var bestPeak: Float = 0
         var best = selected
         for channel in candidates {
             var power: Float = 0
@@ -56,11 +58,11 @@ final class SpeechMicrophoneChannels {
                 blockPeak = max(blockPeak, abs(sample))
             }
             peak = max(peak, blockPeak)
-            if channel == selected { currentPower = power }
-            if power > bestPower { bestPower = power; best = channel }
+            if channel == selected { currentPower = power; currentPeak = blockPeak }
+            if power > bestPower { bestPower = power; best = channel; bestPeak = blockPeak }
         }
         // Keep channel gain and avoid switching between equally loud capsules.
-        if bestPower > 4 * currentPower { selected = best }
+        if bestPower > 4 * currentPower { selected = best; currentPeak = bestPeak }
         if input.format.channelCount == 1 { return input }
         guard let output = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameLength),
               let destination = output.floatChannelData?[0] else { return nil }
@@ -80,6 +82,51 @@ final class HoldRecording: @unchecked Sendable {
         let rate: Double
     }
     enum Failure: Error { case unavailable, conversion, incomplete }
+
+    // Track final audio ranges, not word matches: repeated words spoken at
+    // different times are intentional. A reissued range replaces its own text.
+    struct Transcript: Sendable {
+        private var parts: [String] = []
+        private var indices: [Range<Double>: Int] = [:]
+        private(set) var first = Double.infinity
+        private(set) var last = 0.0
+        var text: String { parts.joined().trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        mutating func append(_ text: String, start: Double, end: Double) {
+            guard !text.isEmpty else { return }
+            if start.isFinite, end.isFinite, end > start {
+                let range = start..<end
+                if let index = indices[range] {
+                    parts[index] = text
+                    return
+                }
+                indices[range] = parts.count
+                first = min(first, start)
+                last = max(last, end)
+            }
+            parts.append(text)
+        }
+
+        // A recognizer can finish one utterance and silently miss a later
+        // one. Ignore trailing pauses and short transients. Only inspect
+        // samples outside the returned ranges if the gap is substantial.
+        func missedAudio(_ blocks: [Block], duration: Double) -> Bool {
+            guard first.isFinite, first > 1.5 || duration - last > 1.5 else { return false }
+            var position = 0.0, active = 0.0
+            for block in blocks {
+                let seconds = Double(block.samples.count) / block.rate
+                let end = position + seconds
+                defer { position = end }
+                guard end <= first - 0.4 || position >= last + 0.4 else { continue }
+                if block.samples.contains(where: { abs($0) > 0.015 }) {
+                    active += seconds
+                    if active >= 0.25 { return true }
+                }
+            }
+            return false
+        }
+    }
+
     let locale: Locale
     let hints: [String]
     let dictation: Bool
@@ -89,7 +136,7 @@ final class HoldRecording: @unchecked Sendable {
     private var blocks = [Block]()
     private var closed = false
     private var duration = 0.0
-    private let recognition: Task<String, Error>
+    private let recognition: Task<Transcript, Error>
     init(locale: Locale, hints: [String], dictation: Bool, alternate: Bool) {
         self.locale = locale; self.hints = hints
         self.dictation = dictation; self.alternate = alternate
@@ -133,7 +180,9 @@ final class HoldRecording: @unchecked Sendable {
         return (blocks,duration)
     }
     var hasAudio: Bool { snapshot().1 > 0 }
-    func replay() async throws -> String {
+    func replay() async throws -> String { try await secondPass().text }
+
+    private func secondPass() async throws -> Transcript {
         try Task.checkCancellation()
         let (copy,seconds) = snapshot()
         guard seconds > 0 else { throw Failure.incomplete }
@@ -148,12 +197,19 @@ final class HoldRecording: @unchecked Sendable {
         guard hasAudio else { throw Failure.incomplete }
         return try await withTaskCancellationHandler {
             do {
-                let text = try await recognition.value
+                let first = try await recognition.value
                 try Task.checkCancellation()
-                // A single tiny fragment after sustained speech is suspicious.
-                // Use a fresh local recognizer, never concatenate two passes.
-                if text.count < 8, snapshot().1 > 12, alternate,
-                   let second = try? await replay(), second.count > text.count { return second }
+                let (blocks, duration) = snapshot()
+                let text = first.text
+                // Compare complete local passes, never concatenate their output.
+                let tiny = duration > 12 && text.count < 8
+                if alternate, tiny || first.missedAudio(blocks, duration: duration),
+                   let second = try? await secondPass(), second.text.count > text.count,
+                   tiny || second.first < first.first - 0.4 || second.last > first.last + 0.4 {
+                    try Task.checkCancellation()
+                    return second.text
+                }
+                try Task.checkCancellation()
                 return text
             } catch {
                 try Task.checkCancellation()
@@ -162,22 +218,26 @@ final class HoldRecording: @unchecked Sendable {
         } onCancel: { self.recognition.cancel() }
     }
 
-    private static func recognize(_ audio: AsyncStream<Block>, locale: Locale, hints: [String], dictation: Bool) async throws -> String {
+    private static func recognize(_ audio: AsyncStream<Block>, locale: Locale, hints: [String], dictation: Bool) async throws -> Transcript {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if dictation {
                 let module = DictationTranscriber(locale:locale,preset:.longDictation)
                 return try await run(audio,module:module,hints:hints) {
-                    var text = ""
-                    for try await part in module.results where part.isFinal { text += String(part.text.characters) }
-                    return text
+                    var transcript = Transcript()
+                    for try await part in module.results where part.isFinal {
+                        transcript.append(String(part.text.characters), start:part.range.start.seconds, end:part.range.end.seconds)
+                    }
+                    return transcript
                 }
             }
             let module = SpeechTranscriber(locale:locale,preset:.transcription)
             return try await run(audio,module:module,hints:hints) {
-                var text = ""
-                for try await part in module.results where part.isFinal { text += String(part.text.characters) }
-                return text
+                var transcript = Transcript()
+                for try await part in module.results where part.isFinal {
+                    transcript.append(String(part.text.characters), start:part.range.start.seconds, end:part.range.end.seconds)
+                }
+                return transcript
             }
         }
         #endif
@@ -218,7 +278,7 @@ final class HoldRecording: @unchecked Sendable {
     }
     @available(macOS 26.0, *)
     private static func run(_ audio: AsyncStream<Block>, module: any SpeechModule, hints: [String],
-                            collect: @escaping @Sendable () async throws -> String) async throws -> String {
+                            collect: @escaping @Sendable () async throws -> Transcript) async throws -> Transcript {
         try Task.checkCancellation()
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[module]) else { throw Failure.conversion }
         let converter = Resampler(format)
@@ -235,8 +295,8 @@ final class HoldRecording: @unchecked Sendable {
                 _ = try await analyzer.analyzeSequence(inputs)
                 try Task.checkCancellation()
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
-                let result = try await words.trimmingCharacters(in:.whitespacesAndNewlines)
-                guard result.rangeOfCharacter(from:.alphanumerics) != nil else { throw Failure.incomplete }
+                let result = try await words
+                guard result.text.rangeOfCharacter(from:.alphanumerics) != nil else { throw Failure.incomplete }
                 return result
             } catch {
                 await analyzer.cancelAndFinishNow()
@@ -276,6 +336,11 @@ private final class SpeechAudioFeed: @unchecked Sendable {
         }
     }
 
+    var inputLevel: Float {
+        lock.lock(); defer { lock.unlock() }
+        return min(1, max(0, channels?.currentPeak ?? 0))
+    }
+
     func signal() -> (frames: Bool, peak: Float, channel: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -311,6 +376,7 @@ final class HoldSpeech {
     private static let finalWait: TimeInterval = 12
     private static var dictationLocales = [Locale]()
     private static var speechLocales = [Locale]()
+    var inputLevel: Float { current?.isDraining == false ? current?.feed.inputLevel ?? 0 : 0 }
     var durationLimit: TimeInterval { current?.recording == nil ? 60 : Self.maximumDuration }
 
     static func prepareLocalModels() async {
@@ -331,7 +397,7 @@ final class HoldSpeech {
         return HoldRecording(locale:model,hints:hints,dictation:dictation != nil,alternate:dictation != nil && speech != nil)
     }
 
-    #if SAYTHRU_LITE
+    #if SAYTHRU_LITE || SAYTHRU_COMBINED
     private var recovery: (audio: HoldRecording, expires: TimeInterval)?
     private var expiry: Task<Void,Never>?
     var canRecover: Bool {
@@ -439,7 +505,7 @@ final class HoldSpeech {
             microphoneAllowed = await AVCaptureDevice.requestAccess(for: .audio)
         }
         guard microphoneAllowed else {
-            throw Issue("請喺「系統設定 → 私隱與保安 → 咪高峰」容許「聽寫翻譯」收音。")
+            throw Issue("請喺「系統設定 → 私隱與保安 → 咪高峰」容許「SayThru」收音。")
         }
         try await requestRecognitionPermission()
         await prepareLocalModels()
@@ -454,7 +520,7 @@ final class HoldSpeech {
             }
         }
         guard speech == .authorized else {
-            throw Issue("請喺「系統設定 → 私隱與保安 → 語音辨識」容許「聽寫翻譯」辨識講話。")
+            throw Issue("請喺「系統設定 → 私隱與保安 → 語音辨識」容許「SayThru」辨識講話。")
         }
         try Task.checkCancellation()
     }
@@ -507,7 +573,7 @@ final class HoldSpeech {
             recognizer.queue = .main
             startRecognition(s)
         }
-        #if SAYTHRU_LITE
+        #if SAYTHRU_LITE || SAYTHRU_COMBINED
         forgetRecording()
         #endif
         Self.log.notice("Hold started, local long dictation: \(recording != nil, privacy: .public)")
@@ -620,7 +686,7 @@ final class HoldSpeech {
         if let audio = s.recording, audio.hasAudio {
             // Preserve the partial capture, but never paste after a device change.
             audio.seal()
-            #if SAYTHRU_LITE
+            #if SAYTHRU_LITE || SAYTHRU_COMBINED
             keepRecording(audio)
             #endif
             audio.cancel()
@@ -651,7 +717,7 @@ final class HoldSpeech {
                 audio.cancel()
                 finish(s,with:.failure(NoWords.silent)); return
             }
-            #if SAYTHRU_LITE
+            #if SAYTHRU_LITE || SAYTHRU_COMBINED
             keepRecording(audio)
             #endif
             s.recognition = Task { [weak self, weak s] in

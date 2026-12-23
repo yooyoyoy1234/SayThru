@@ -24,13 +24,25 @@ bundle="$build/Relay.app"
 exe="$bundle/Contents/MacOS/DictationRelay"
 /bin/mkdir -p "${exe:h}" "$build/sources"
 sources=()
-for swift_file in RelayApp.swift RegionOverlay.swift LiveScreenTranslation.swift ScreenTranslation.swift ScreenReader.swift SpeechRevision.swift TargetLanguagePicker.swift WelcomeWindow.swift TranslationEngine.swift CodexTranslation.swift DraftDestination.swift HoldSpeech.swift RightHandShortcut.swift SystemHotKeys.swift ShortcutWindow.swift VoiceMessageAudio.swift MultilingualVoice.swift WhatsAppVoice.swift VoiceMessageDownload.swift VoiceMessageArchive.swift IncomingVoice.swift VoiceMessageBubble.swift VoiceMessageWindow.swift; do
+for swift_file in RelayApp.swift Personalization.swift ReleaseCheck.swift RegionOverlay.swift LiveScreenTranslation.swift ScreenTranslation.swift ScreenReader.swift SpeechRevision.swift TargetLanguagePicker.swift WelcomeWindow.swift TranslationEngine.swift CodexTranslation.swift DraftDestination.swift HoldSpeech.swift RightHandShortcut.swift SystemHotKeys.swift ShortcutWindow.swift VoiceMessageAudio.swift MultilingualVoice.swift WhatsAppVoice.swift VoiceMessageDownload.swift VoiceMessageArchive.swift IncomingVoice.swift VoiceMessageBubble.swift VoiceMessageWindow.swift; do
   /bin/cp "$skill_dir/translator/$swift_file" "$build/sources/$swift_file"
   sources+=("$build/sources/$swift_file")
 done
+combinedFlags=()
+if [[ ${SAYTHRU_COMBINED:-0} == 1 ]]; then
+  combinedFlags=(-D SAYTHRU_COMBINED)
+  for file in DraftDestination HoldSpeech RightHandShortcut SystemHotKeys; do
+    /usr/bin/cmp -s "$skill_dir/translator/$file.swift" "$skill_dir/../../lite/Shared/$file.swift" ||
+      { print -u2 "Out-of-sync shared source: $file.swift"; exit 1; }
+  done
+  for swift_file in "$skill_dir"/../../combined/{Experience,GlobalDictationCompatibility}.swift "$skill_dir"/../../lite/Sources/{Lite,Policy}.swift; do
+    /bin/cp "$swift_file" "$build/sources/${swift_file:t}"
+    sources+=("$build/sources/${swift_file:t}")
+  done
+fi
 jobs_to_wait=()
 for cpu in arm64 x86_64; do
-  /usr/bin/xcrun swiftc -O -parse-as-library -swift-version 5 -target "${cpu}-apple-macos13.0" \
+  /usr/bin/xcrun swiftc "${combinedFlags[@]}" -O -parse-as-library -swift-version 5 -target "${cpu}-apple-macos13.0" \
     -module-cache-path "$build/cache-$cpu" "${sources[@]}" -o "$build/executable-$cpu" &
   jobs_to_wait+=($!)
 done
@@ -50,8 +62,8 @@ for build_pid in "${jobs_to_wait[@]}"; do wait "$build_pid" || compile_failed=1;
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>6.2</string>
-  <key>CFBundleVersion</key><string>30</string>
-  <key>DictationRelayChannel</key><string>Beta 16 Preview</string>
+  <key>CFBundleVersion</key><string>32</string>
+  <key>DictationRelayChannel</key><string>Beta 17.1</string>
   <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Voice message</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.audio</string><string>org.xiph.ogg-audio</string><string>org.xiph.opus</string></array></dict></array>
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Agent Screen Translate</string><key>CFBundleURLSchemes</key><array><string>agent-screen-translate</string></array></dict></array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -72,13 +84,35 @@ for translation in "$skill_dir"/translator/Localizations/*.strings; do
     fi
   done
 done
-/usr/bin/codesign --force --sign - --timestamp=none "$bundle"
+if (( ${#combinedFlags} )); then
+  for plist in "$bundle/Contents/Info.plist" "$bundle"/Contents/Resources/*.lproj/InfoPlist.strings; do
+    for key in CFBundleName CFBundleDisplayName; do
+      /usr/bin/plutil -replace "$key" -string SayThru "$plist"
+    done
+  done
+  /bin/cp "$skill_dir/../../combined/SayThru.icns" "$bundle/Contents/Resources/SayThru.icns"
+  /usr/bin/plutil -insert CFBundleIconFile -string SayThru.icns "$bundle/Contents/Info.plist"
+  /usr/bin/plutil -replace CFBundleVersion -string 36 "$bundle/Contents/Info.plist"
+  /usr/bin/plutil -replace DictationRelayChannel -string "SayThru 0.5.2 Preview" "$bundle/Contents/Info.plist"
+fi
+if [[ -n ${RELAY_SIGN_IDENTITY:-} ]]; then
+  [[ $RELAY_SIGN_IDENTITY == 'Developer ID Application: '* ]] || { print -u2 'Expected Developer ID Application identity'; exit 1; }
+  /usr/bin/codesign --force --options runtime --timestamp --sign "$RELAY_SIGN_IDENTITY" --entitlements "$skill_dir/scripts/relay.entitlements" "$bundle"
+else
+  /usr/bin/codesign --force --sign - --timestamp=none "$bundle"
+fi
 /usr/bin/codesign --verify --strict --all-architectures "$bundle"
 architectures=$(/usr/bin/lipo -archs "$exe")
 [[ $architectures == 'x86_64 arm64' || $architectures == 'arm64 x86_64' ]] ||
   { print -u2 "Unexpected architectures: $architectures"; exit 1; }
 for compiled in "${sources[@]}"; do
-  /usr/bin/cmp -s "$compiled" "$skill_dir/translator/${compiled:t}" ||
+  [[ ${compiled:h} == "$build/sources" ]] || continue
+  case ${compiled:t} in
+    Experience.swift|GlobalDictationCompatibility.swift) source_dir="$skill_dir/../../combined" ;;
+    Lite.swift|Policy.swift) source_dir="$skill_dir/../../lite/Sources" ;;
+    *) source_dir="$skill_dir/translator" ;;
+  esac
+  /usr/bin/cmp -s "$compiled" "$source_dir/${compiled:t}" ||
     { print -u2 'A Swift source changed during compilation. Run the build again.'; exit 1; }
 done
 flags=4 # RENAME_EXCL

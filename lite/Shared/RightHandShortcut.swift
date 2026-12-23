@@ -55,6 +55,32 @@ struct RelayBindings: Codable, Equatable {
         return nil
     }
 
+#if SAYTHRU_COMBINED
+    func conflict(withDictation hold: Self) -> Int? {
+        if let key = hold.systemChords[0] {
+            return masks.indices.first { systemChords[$0] == key }
+        }
+        // A delayed solo modifier intentionally shares the first key of
+        // a chord. The second modifier cancels that pending solo hold.
+        guard hold.original != 0 else { return nil }
+        return masks.indices.first { modifierOnly($0) == hold.original }
+    }
+
+    func clearing(row: Int) -> Self {
+        var value = self
+        switch row {
+        case 0: value.original = 0
+        case 1: value.speech = 0
+        case 2: value.screen = 0
+        case 3: value.external = 0
+        default: return self
+        }
+        value.mainKeys?[row] = nil
+        if value.mainKeys?.isEmpty == true { value.mainKeys = nil }
+        return value
+    }
+#endif
+
     static func load(_ defaults: UserDefaults) -> Self {
         guard let data = defaults.data(forKey: preference),
               let value = try? JSONDecoder().decode(Self.self, from: data), value.issue == nil else { return Self() }
@@ -230,6 +256,31 @@ final class RightHandShortcut: NSObject {
         configure(next)
         return []
     }
+
+#if SAYTHRU_COMBINED
+    // The first-run editor is also usable before permissions are granted.
+    // Never start a monitor or register a global key for an inactive listener.
+    func applyCombined(_ next: RelayBindings, dictation: RightHandShortcut, hold: RelayBindings) -> [Int] {
+        guard next.issue == nil, hold.issue == nil else { return [4] }
+        if let row = next.conflict(withDictation: hold) { return [row, 4] }
+        let failed: [Int]
+        if registration != nil && dictation.registration != nil {
+            failed = systemKeys.replace(with: next, dictation: (dictation.systemKeys, hold))
+        } else if registration != nil {
+            failed = systemKeys.replace(with: next)
+        } else if dictation.registration != nil {
+            failed = dictation.systemKeys.replace(with: hold).map { $0 + 4 }
+        } else {
+            failed = []
+        }
+        guard failed.isEmpty else { return failed }
+        unavailableRows = []
+        dictation.unavailableRows = []
+        configure(next)
+        dictation.configure(hold)
+        return []
+    }
+#endif
 
     func configure(_ next: RelayBindings) {
         guard next.issue == nil, next != bindings else { return }

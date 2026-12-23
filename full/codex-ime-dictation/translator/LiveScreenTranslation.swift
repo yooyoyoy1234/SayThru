@@ -130,7 +130,7 @@ final class LiveScreenTranslation: NSObject {
     func select() {
         stop()
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            stop(message: "請開啟聽寫翻譯嘅螢幕錄製權限，再圈選範圍。")
+            stop(message: RelayUI.text("Allow screen recording for SayThru, then select the area again."))
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(url) }
             return
         }
@@ -140,11 +140,11 @@ final class LiveScreenTranslation: NSObject {
             guard let self, self.session == id else { return }
             self.selecting = false
             guard let picked else { self.stop(); return }
-            self.open(picked, id: id)
+            self.open(picked, id: id, selection: CaptionCoverage.current(in: picked))
         }
     }
 
-    private func open(_ picked: ScreenRegion, id: UUID) {
+    private func open(_ picked: ScreenRegion, id: UUID, selection: CaptionCoverage? = nil) {
         selectionTime = ProcessInfo.processInfo.systemUptime
         region = picked; target = selectedTarget(); running = true
         let source = selectedSource()
@@ -190,22 +190,40 @@ final class LiveScreenTranslation: NSObject {
                 ocr = Task.detached(priority: .userInitiated) { [weak self] in
                     do {
                         let reader = ScreenReader(source: source)
+                        var desktopCheck = DesktopSkipCheck(selection: selection)
                         var previous: CVPixelBuffer?
                         var previousRows = [ScreenLine]()
+                        var previousCoverage: CaptionCoverage?
                         for await frame in frames {
                             try Task.checkCancellation()
                             let rows: [ScreenLine]
                             switch frame {
                             case .blank: previous = nil; rows = []
                             case .pixels(let pixel):
+                                let coverage = CaptionCoverage.current(in:picked)
+                                if desktopCheck.shouldInspect(coverage), await DesktopSkipCheck.hasText(in: pixel, scale: picked.scale) {
+                                    try Task.checkCancellation()
+                                    await self?.showDesktopHint(id: id)
+                                }
+                                if let previous, coverage == previousCoverage, samePixels(previous,pixel) { continue }
                                 if let previous {
-                                    if samePixels(previous, pixel) { continue }
-                                    let stable = stableCaptions(previousRows, from: previous, to: pixel)
-                                    if stable.count != previousRows.count { await self?.hideChanged(stable, id: id) }
+                                    let stable = stableCaptions(previousRows, from:previous, to:pixel)
+                                    let kept = coverage.visibleRows(stable)
+                                    if kept != previousRows { await self?.hideChanged(kept,id:id) }
                                 }
                                 previous = pixel
-                                let recognized = try await reader.lines(in: pixel)
-                                rows = ScreenLine.paragraphs(CaptionSurface.apply(to: recognized, in: pixel))
+                                previousCoverage = coverage
+                                if coverage.windows.isEmpty {
+                                    rows = []
+                                } else {
+                                    // Filter before grouping, translation, cache lookup or account fallback.
+                                    // Recheck after recognition in case a window moved in the meantime.
+                                    let recognized = try await reader.lines(in:pixel)
+                                    let inside = coverage.visibleRows(recognized)
+                                    let sampled = CaptionSurface.apply(to:inside,in:pixel)
+                                    let grouped = ScreenLine.paragraphs(coverage.visibleRows(sampled))
+                                    rows = CaptionCoverage.current(in:picked).visibleRows(coverage.visibleRows(grouped))
+                                }
                             }
                             previousRows = rows
                             await self?.accept(rows, id: id)
@@ -220,6 +238,11 @@ final class LiveScreenTranslation: NSObject {
                 if !Task.isCancelled && session == id { stop(message: error.localizedDescription) }
             }
         }
+    }
+
+    private func showDesktopHint(id: UUID) {
+        guard session == id, running, let region, CaptionCoverage.current(in: region).isDesktop else { return }
+        captions?.showDesktopHint(RelayUI.text("Skipped desktop filenames"))
     }
 
     private func captureFailed(_ id: UUID) {

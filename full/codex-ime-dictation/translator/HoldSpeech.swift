@@ -12,6 +12,7 @@ final class SpeechMicrophoneChannels {
     private let candidates: [Int]
     private(set) var selected: Int
     private(set) var peak: Float = 0
+    private(set) var currentPeak: Float = 0
 
     init?(format: AVAudioFormat, preferred: [Int]) {
         let count = Int(format.channelCount)
@@ -45,6 +46,7 @@ final class SpeechMicrophoneChannels {
               candidates.allSatisfy({ $0 < input.format.channelCount }) else { return nil }
         let frames = Int(input.frameLength), step = input.stride
         var currentPower: Float = 0, bestPower: Float = 0
+        var bestPeak: Float = 0
         var best = selected
         for channel in candidates {
             var power: Float = 0
@@ -56,11 +58,11 @@ final class SpeechMicrophoneChannels {
                 blockPeak = max(blockPeak, abs(sample))
             }
             peak = max(peak, blockPeak)
-            if channel == selected { currentPower = power }
-            if power > bestPower { bestPower = power; best = channel }
+            if channel == selected { currentPower = power; currentPeak = blockPeak }
+            if power > bestPower { bestPower = power; best = channel; bestPeak = blockPeak }
         }
         // Keep channel gain and avoid switching between equally loud capsules.
-        if bestPower > 4 * currentPower { selected = best }
+        if bestPower > 4 * currentPower { selected = best; currentPeak = bestPeak }
         if input.format.channelCount == 1 { return input }
         guard let output = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameLength),
               let destination = output.floatChannelData?[0] else { return nil }
@@ -72,6 +74,239 @@ final class SpeechMicrophoneChannels {
     }
 }
 
+// Each tap buffer is borrowed. Copy the selected channel before returning it
+// to AVAudioEngine. One stream spans all pauses and is closed only at key-up.
+final class HoldRecording: @unchecked Sendable {
+    struct Block: Sendable {
+        let samples: [Float]
+        let rate: Double
+    }
+    enum Failure: Error { case unavailable, conversion, incomplete }
+
+    // Track final audio ranges, not word matches: repeated words spoken at
+    // different times are intentional. A reissued range replaces its own text.
+    struct Transcript: Sendable {
+        private var parts: [String] = []
+        private var indices: [Range<Double>: Int] = [:]
+        private(set) var first = Double.infinity
+        private(set) var last = 0.0
+        var text: String { parts.joined().trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        mutating func append(_ text: String, start: Double, end: Double) {
+            guard !text.isEmpty else { return }
+            if start.isFinite, end.isFinite, end > start {
+                let range = start..<end
+                if let index = indices[range] {
+                    parts[index] = text
+                    return
+                }
+                indices[range] = parts.count
+                first = min(first, start)
+                last = max(last, end)
+            }
+            parts.append(text)
+        }
+
+        // A recognizer can finish one utterance and silently miss a later
+        // one. Ignore trailing pauses and short transients. Only inspect
+        // samples outside the returned ranges if the gap is substantial.
+        func missedAudio(_ blocks: [Block], duration: Double) -> Bool {
+            guard first.isFinite, first > 1.5 || duration - last > 1.5 else { return false }
+            var position = 0.0, active = 0.0
+            for block in blocks {
+                let seconds = Double(block.samples.count) / block.rate
+                let end = position + seconds
+                defer { position = end }
+                guard end <= first - 0.4 || position >= last + 0.4 else { continue }
+                if block.samples.contains(where: { abs($0) > 0.015 }) {
+                    active += seconds
+                    if active >= 0.25 { return true }
+                }
+            }
+            return false
+        }
+    }
+
+    let locale: Locale
+    let hints: [String]
+    let dictation: Bool
+    let alternate: Bool
+    private let lock = NSLock()
+    private let continuation: AsyncStream<Block>.Continuation
+    private var blocks = [Block]()
+    private var closed = false
+    private var duration = 0.0
+    private let recognition: Task<Transcript, Error>
+    init(locale: Locale, hints: [String], dictation: Bool, alternate: Bool) {
+        self.locale = locale; self.hints = hints
+        self.dictation = dictation; self.alternate = alternate
+        var output: AsyncStream<Block>.Continuation!
+        let audio = AsyncStream<Block> { output = $0 }
+        continuation = output
+        recognition = Task.detached(priority:.userInitiated) {
+            try await Self.recognize(audio, locale:locale, hints:hints, dictation:dictation)
+        }
+    }
+
+    func append(_ mono: AVAudioPCMBuffer) {
+        guard let samples = mono.floatChannelData?[0], mono.frameLength > 0 else { return }
+        let block = Block(samples: Array(UnsafeBufferPointer(start:samples, count:Int(mono.frameLength))),
+                          rate:mono.format.sampleRate)
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        duration += Double(block.samples.count) / block.rate
+        blocks.append(block)
+        continuation.yield(block)
+    }
+
+    func seal() {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        if let rate = blocks.last?.rate {
+            // Let the resampler and endpoint detector see the end of a word,
+            // without keeping the microphone open beyond release.
+            let tail = Block(samples:[Float](repeating:0,count:Int(rate * 0.4)),rate:rate)
+            blocks.append(tail)
+            continuation.yield(tail)
+        }
+        continuation.finish()
+    }
+    func cancel() { recognition.cancel(); seal() }
+    deinit { continuation.finish(); recognition.cancel() }
+
+    private func snapshot() -> ([Block],Double) {
+        lock.lock(); defer { lock.unlock() }
+        return (blocks,duration)
+    }
+    var hasAudio: Bool { snapshot().1 > 0 }
+    func replay() async throws -> String { try await secondPass().text }
+
+    private func secondPass() async throws -> Transcript {
+        try Task.checkCancellation()
+        let (copy,seconds) = snapshot()
+        guard seconds > 0 else { throw Failure.incomplete }
+        let stream = AsyncStream<Block> { sink in
+            for item in copy { sink.yield(item) }
+            sink.finish()
+        }
+        return try await Self.recognize(stream, locale:locale, hints:hints, dictation:alternate ? !dictation : dictation)
+    }
+    func result() async throws -> String {
+        seal()
+        guard hasAudio else { throw Failure.incomplete }
+        return try await withTaskCancellationHandler {
+            do {
+                let first = try await recognition.value
+                try Task.checkCancellation()
+                let (blocks, duration) = snapshot()
+                let text = first.text
+                // Compare complete local passes, never concatenate their output.
+                let tiny = duration > 12 && text.count < 8
+                if alternate, tiny || first.missedAudio(blocks, duration: duration),
+                   let second = try? await secondPass(), second.text.count > text.count,
+                   tiny || second.first < first.first - 0.4 || second.last > first.last + 0.4 {
+                    try Task.checkCancellation()
+                    return second.text
+                }
+                try Task.checkCancellation()
+                return text
+            } catch {
+                try Task.checkCancellation()
+                return try await replay()
+            }
+        } onCancel: { self.recognition.cancel() }
+    }
+
+    private static func recognize(_ audio: AsyncStream<Block>, locale: Locale, hints: [String], dictation: Bool) async throws -> Transcript {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            if dictation {
+                let module = DictationTranscriber(locale:locale,preset:.longDictation)
+                return try await run(audio,module:module,hints:hints) {
+                    var transcript = Transcript()
+                    for try await part in module.results where part.isFinal {
+                        transcript.append(String(part.text.characters), start:part.range.start.seconds, end:part.range.end.seconds)
+                    }
+                    return transcript
+                }
+            }
+            let module = SpeechTranscriber(locale:locale,preset:.transcription)
+            return try await run(audio,module:module,hints:hints) {
+                var transcript = Transcript()
+                for try await part in module.results where part.isFinal {
+                    transcript.append(String(part.text.characters), start:part.range.start.seconds, end:part.range.end.seconds)
+                }
+                return transcript
+            }
+        }
+        #endif
+        throw Failure.unavailable
+    }
+    #if compiler(>=6.2)
+    // The asynchronous map consumes blocks serially; keep resampling phase
+    // between buffers, especially with 44.1 kHz USB interfaces.
+    @available(macOS 26.0, *)
+    private final class Resampler: @unchecked Sendable {
+        let format: AVAudioFormat
+        var converter: AVAudioConverter?
+        init(_ format: AVAudioFormat) { self.format = format }
+        func convert(_ block: Block) throws -> AnalyzerInput {
+            try Task.checkCancellation()
+            guard let source = AVAudioFormat(standardFormatWithSampleRate:block.rate,channels:1),
+                  let buffer = AVAudioPCMBuffer(pcmFormat:source,frameCapacity:AVAudioFrameCount(block.samples.count)),
+                  let dst = buffer.floatChannelData?[0] else { throw Failure.conversion }
+            buffer.frameLength = buffer.frameCapacity
+            block.samples.withUnsafeBufferPointer { dst.update(from:$0.baseAddress!,count:$0.count) }
+            if source == format { return AnalyzerInput(buffer:buffer) }
+            if converter == nil {
+                converter = AVAudioConverter(from:source,to:format)
+                converter?.primeMethod = .none
+            }
+            let capacity = AVAudioFrameCount(ceil(Double(block.samples.count) * format.sampleRate / block.rate)) + 64
+            guard let converter, converter.inputFormat == source,
+                  let output = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:capacity) else { throw Failure.conversion }
+            var supplied = false
+            var error: NSError?
+            let status = converter.convert(to:output,error:&error) { _, state in
+                if supplied { state.pointee = .noDataNow; return nil }
+                supplied = true; state.pointee = .haveData; return buffer
+            }
+            guard status != .error, error == nil, output.frameLength > 0 else { throw Failure.conversion }
+            return AnalyzerInput(buffer:output)
+        }
+    }
+    @available(macOS 26.0, *)
+    private static func run(_ audio: AsyncStream<Block>, module: any SpeechModule, hints: [String],
+                            collect: @escaping @Sendable () async throws -> Transcript) async throws -> Transcript {
+        try Task.checkCancellation()
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[module]) else { throw Failure.conversion }
+        let converter = Resampler(format)
+        let analyzer = SpeechAnalyzer(modules:[module])
+        return try await withTaskCancellationHandler {
+            if !hints.isEmpty {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = hints
+                try await analyzer.setContext(context)
+            }
+            async let words = collect()
+            do {
+                let inputs = audio.map { try converter.convert($0) }
+                _ = try await analyzer.analyzeSequence(inputs)
+                try Task.checkCancellation()
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+                let result = try await words
+                guard result.text.rangeOfCharacter(from:.alphanumerics) != nil else { throw Failure.incomplete }
+                return result
+            } catch {
+                await analyzer.cancelAndFinishNow()
+                throw error
+            }
+        } onCancel: { Task { await analyzer.cancelAndFinishNow() } }
+    }
+    #endif
+}
+
 // The input tap runs on an audio thread. Closing the feed waits for an in-flight
 // append, then prevents later callbacks from touching the ended request.
 private final class SpeechAudioFeed: @unchecked Sendable {
@@ -81,7 +316,11 @@ private final class SpeechAudioFeed: @unchecked Sendable {
     private var sawUsableFrames = false
     private var channels: SpeechMicrophoneChannels?
 
-    init(_ request: SFSpeechAudioBufferRecognitionRequest) { self.request = request }
+    private let recording: HoldRecording?
+    init(_ request: SFSpeechAudioBufferRecognitionRequest, recording: HoldRecording?) {
+        self.request = request
+        self.recording = recording
+    }
 
     func install(on node: AVAudioInputNode, format: AVAudioFormat, channels: SpeechMicrophoneChannels) {
         self.channels = channels
@@ -90,10 +329,16 @@ private final class SpeechAudioFeed: @unchecked Sendable {
             self.lock.lock()
             defer { self.lock.unlock() }
             guard let request = self.request, let mono = channels.microphoneBuffer(buffer) else { return }
-            request.append(mono)
+            if let recording = self.recording { recording.append(mono) }
+            else { request.append(mono) }
             self.receivedFrames = true
             self.sawUsableFrames = true
         }
+    }
+
+    var inputLevel: Float {
+        lock.lock(); defer { lock.unlock() }
+        return min(1, max(0, channels?.currentPeak ?? 0))
     }
 
     func signal() -> (frames: Bool, peak: Float, channel: Int) {
@@ -118,15 +363,65 @@ private final class SpeechAudioFeed: @unchecked Sendable {
         request = nil
         let received = receivedFrames
         lock.unlock()
-        openRequest?.endAudio()
+        if let recording { recording.seal() } else { openRequest?.endAudio() }
         return received
     }
 }
 
 @MainActor
 final class HoldSpeech {
-    static let maximumDuration: TimeInterval = 60
-    private static let finalWait: TimeInterval = 5
+    // Older speech services still use short requests. Both clients use the
+    // same live session limit, rather than a separate hard-coded cutoff.
+    static let maximumDuration: TimeInterval = 300
+    private static let finalWait: TimeInterval = 12
+    private static var dictationLocales = [Locale]()
+    private static var speechLocales = [Locale]()
+    var inputLevel: Float { current?.isDraining == false ? current?.feed.inputLevel ?? 0 : 0 }
+    var durationLimit: TimeInterval { current?.recording == nil ? 60 : Self.maximumDuration }
+
+    static func prepareLocalModels() async {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            dictationLocales = await DictationTranscriber.installedLocales
+            speechLocales = SpeechTranscriber.isAvailable ? await SpeechTranscriber.installedLocales : []
+        }
+        #endif
+    }
+    private static func match(_ locale: Locale, in options: [Locale]) -> Locale? {
+        options.first { $0.language.maximalIdentifier == locale.language.maximalIdentifier }
+    }
+    static func localRecording(_ locale: Locale, hints: [String]) -> HoldRecording? {
+        let dictation = match(locale,in:dictationLocales)
+        let speech = match(locale,in:speechLocales)
+        guard let model = dictation ?? speech else { return nil }
+        return HoldRecording(locale:model,hints:hints,dictation:dictation != nil,alternate:dictation != nil && speech != nil)
+    }
+
+    #if SAYTHRU_LITE || SAYTHRU_COMBINED
+    private var recovery: (audio: HoldRecording, expires: TimeInterval)?
+    private var expiry: Task<Void,Never>?
+    var canRecover: Bool {
+        guard let recovery else { return false }
+        if ProcessInfo.processInfo.systemUptime >= recovery.expires { forgetRecording(); return false }
+        return true
+    }
+    func forgetRecording() {
+        expiry?.cancel(); expiry = nil; recovery = nil
+    }
+    private func keepRecording(_ audio: HoldRecording) {
+        forgetRecording()
+        guard audio.hasAudio else { return }
+        recovery = (audio,ProcessInfo.processInfo.systemUptime + 300)
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds:300_000_000_000) } catch { return }
+            self?.forgetRecording()
+        }
+    }
+    func recover() async throws -> String {
+        guard canRecover, let audio = recovery?.audio else { throw NoWords.noFrames }
+        return try await audio.replay()
+    }
+    #endif
     private static let log = Logger(subsystem: "local.codexskills.dictationrelay", category: "Dictation")
 
     enum NoWords: LocalizedError {
@@ -161,6 +456,8 @@ final class HoldSpeech {
         let recognizer: SFSpeechRecognizer
         var request = SFSpeechAudioBufferRecognitionRequest()
         let feed: SpeechAudioFeed
+        let recording: HoldRecording?
+        var recognition: Task<Void,Never>?
         let onDevice: Bool
         let onFailure: (Error) -> Void
         var task: SFSpeechRecognitionTask?
@@ -174,11 +471,12 @@ final class HoldSpeech {
         var outcome: Result<String, Error>?
         var waiter: CheckedContinuation<String, Error>?
 
-        init(recognizer: SFSpeechRecognizer, onFailure: @escaping (Error) -> Void) {
+        init(recognizer: SFSpeechRecognizer, recording: HoldRecording?, onFailure: @escaping (Error) -> Void) {
             self.recognizer = recognizer
             onDevice = recognizer.supportsOnDeviceRecognition
             self.onFailure = onFailure
-            feed = SpeechAudioFeed(request)
+            self.recording = recording
+            feed = SpeechAudioFeed(request,recording:recording)
         }
     }
 
@@ -197,7 +495,8 @@ final class HoldSpeech {
     }
 
     static func usesOnDevice(locale: Locale) -> Bool {
-        recognizer(for: locale)?.supportsOnDeviceRecognition == true
+        match(locale,in:dictationLocales) != nil || match(locale,in:speechLocales) != nil ||
+            recognizer(for: locale)?.supportsOnDeviceRecognition == true
     }
 
     static func requestPermissions() async throws {
@@ -206,9 +505,10 @@ final class HoldSpeech {
             microphoneAllowed = await AVCaptureDevice.requestAccess(for: .audio)
         }
         guard microphoneAllowed else {
-            throw Issue("請喺「系統設定 → 私隱與保安 → 咪高峰」容許「聽寫翻譯」收音。")
+            throw Issue("請喺「系統設定 → 私隱與保安 → 咪高峰」容許「SayThru」收音。")
         }
         try await requestRecognitionPermission()
+        await prepareLocalModels()
     }
 
     static func requestRecognitionPermission() async throws {
@@ -220,21 +520,25 @@ final class HoldSpeech {
             }
         }
         guard speech == .authorized else {
-            throw Issue("請喺「系統設定 → 私隱與保安 → 語音辨識」容許「聽寫翻譯」辨識講話。")
+            throw Issue("請喺「系統設定 → 私隱與保安 → 語音辨識」容許「SayThru」辨識講話。")
         }
         try Task.checkCancellation()
     }
 
-    func begin(locale: Locale, onFailure: @escaping (Error) -> Void) throws {
+    func begin(locale: Locale, hints: [String] = [], onFailure: @escaping (Error) -> Void) throws {
         guard current == nil else { throw Issue("上一段語音仍在處理。") }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               SFSpeechRecognizer.authorizationStatus() == .authorized else {
             throw Issue("請先容許咪高峰同語音辨識，再按住翻譯快捷鍵。")
         }
-        guard let recognizer = Self.recognizer(for: locale), recognizer.isAvailable else {
+        guard let recognizer = Self.recognizer(for: locale) else {
+            throw Issue("請揀支援嘅語音辨識語言。")
+        }
+        let recording = Self.localRecording(recognizer.locale,hints:hints)
+        guard recording != nil || recognizer.isAvailable else {
             throw Issue("目前用唔到所選嘅語音辨識語言。請檢查語音設定或揀另一種語言。")
         }
-        let s = Session(recognizer: recognizer, onFailure: onFailure)
+        let s = Session(recognizer: recognizer, recording: recording, onFailure: onFailure)
         let input = s.engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate.isFinite, format.sampleRate > 0 else {
@@ -253,6 +557,7 @@ final class HoldSpeech {
             throw Issue("未能選取咪高峰輸入聲道。")
         }
         configure(s.request, onDevice: s.onDevice)
+        if s.onDevice { s.request.contextualStrings = hints }
         current = s
         s.feed.install(on: input, format: tapFormat, channels: channels)
         s.node = input
@@ -264,14 +569,20 @@ final class HoldSpeech {
             throw Issue("未能啟動咪高峰。\(error.localizedDescription)")
         }
         let id = s.id
-        recognizer.queue = .main
-        startRecognition(s)
+        if recording == nil {
+            recognizer.queue = .main
+            startRecognition(s)
+        }
+        #if SAYTHRU_LITE || SAYTHRU_COMBINED
+        forgetRecording()
+        #endif
+        Self.log.notice("Hold started, local long dictation: \(recording != nil, privacy: .public)")
         s.observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: s.engine, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.inputChanged(id) }
         }
-        s.deadline = timer(seconds: Self.maximumDuration, id: id) { owner, live in owner.drain(live) }
+        s.deadline = timer(seconds: durationLimit, id: id) { owner, live in owner.drain(live) }
     }
 
     private func configure(_ request: SFSpeechAudioBufferRecognitionRequest, onDevice: Bool) {
@@ -317,6 +628,8 @@ final class HoldSpeech {
     func cancel() {
         guard let s = current else { return }
         current = nil
+        s.recording?.cancel()
+        s.recognition?.cancel()
         stopInput(s)
         s.task?.cancel()
         s.task = nil
@@ -350,6 +663,7 @@ final class HoldSpeech {
             }
             let next = SFSpeechAudioBufferRecognitionRequest()
             configure(next, onDevice: s.onDevice)
+            if s.onDevice { next.contextualStrings = s.request.contextualStrings }
             s.feed.replaceRequest(with: next)
             s.request = next
             startRecognition(s)
@@ -369,12 +683,20 @@ final class HoldSpeech {
 
     private func inputChanged(_ id: UUID) {
         guard let s = current, id == s.id, s.outcome == nil, !s.isDraining else { return }
+        if let audio = s.recording, audio.hasAudio {
+            // Preserve the partial capture, but never paste after a device change.
+            audio.seal()
+            #if SAYTHRU_LITE || SAYTHRU_COMBINED
+            keepRecording(audio)
+            #endif
+            audio.cancel()
+        }
         finish(s, with: .failure(Issue("錄音期間輸入裝置有變。請再按住快捷鍵錄音。")))
     }
 
     private func bestResult(_ s: Session) -> Result<String, Error> {
         let pieces = s.committed + (s.lastWords.isEmpty ? [] : [s.lastWords])
-        guard !pieces.isEmpty else {
+        guard pieces.contains(where: { $0.rangeOfCharacter(from:.alphanumerics) != nil }) else {
             let signal = s.feed.signal()
             if !signal.frames { return .failure(NoWords.noFrames) }
             if signal.peak < 0.0001 { return .failure(NoWords.silent) }
@@ -389,6 +711,31 @@ final class HoldSpeech {
         guard !s.isDraining else { return }
         s.isDraining = true
         let hadAudio = stopInput(s)
+        if let audio = s.recording {
+            guard hadAudio else { finish(s,with:.failure(NoWords.noFrames)); return }
+            guard s.feed.signal().peak >= 0.0001 else {
+                audio.cancel()
+                finish(s,with:.failure(NoWords.silent)); return
+            }
+            #if SAYTHRU_LITE || SAYTHRU_COMBINED
+            keepRecording(audio)
+            #endif
+            s.recognition = Task { [weak self, weak s] in
+                do {
+                    let text = try await audio.result()
+                    guard let self, let s, !Task.isCancelled else { return }
+                    self.finish(s,with:.success(text))
+                } catch {
+                    guard let self, let s, !Task.isCancelled else { return }
+                    self.finish(s,with:.failure(NoWords.notRecognized))
+                }
+            }
+            s.deadline = timer(seconds: 45, id:s.id) { owner, live in
+                live.recognition?.cancel()
+                owner.finish(live,with:.failure(NoWords.notRecognized))
+            }
+            return
+        }
         guard hadAudio || !s.lastWords.isEmpty else {
             finish(s, with: bestResult(s))
             return

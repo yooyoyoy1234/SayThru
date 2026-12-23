@@ -42,7 +42,9 @@ struct SystemChord: Hashable {
 final class SystemHotKeys {
     private static let signature: OSType = 0x494D4552
     private var handler: EventHandlerRef?
-    private var nextID: UInt32 = 1
+    // Both monitors receive Carbon events on the same application target.
+    // Reusing an ID in a second instance could route a screen key to the mic.
+    private static var nextID: UInt32 = 1
     private struct Registration {
         let id: UInt32
         let ref: EventHotKeyRef
@@ -75,34 +77,55 @@ final class SystemHotKeys {
 
     // Reserve new chords before dropping any existing one. A failed edit must
     // leave every previous shortcut operational, including after a row swap.
-    func replace(with bindings: RelayBindings, partial: Bool = false) -> [Int] {
-        let wanted = bindings.systemChords
-        guard wanted.isEmpty || installHandler() else { return wanted.keys.sorted() }
-        var next: [SystemChord: Registration] = [:]
-        var routes: [UInt32: Int] = [:]
+    func replace(with bindings: RelayBindings, partial: Bool = false,
+                 dictation: (SystemHotKeys, RelayBindings)? = nil) -> [Int] {
+        // When both monitors are active, stage both sets of shortcuts in one
+        // transaction. Moving F6 from dictation to translation (or swapping
+        // two F-keys) must not conflict with our own existing registration.
+        var owners = [self]
+        var wanted = [bindings.systemChords]
+        if let (other, choices) = dictation {
+            guard other !== self else { return [4] }
+            owners.append(other)
+            wanted.append(choices.systemChords)
+        }
+        var old: [SystemChord: Registration] = [:]
+        for owner in owners { old.merge(owner.active) { first, _ in first } }
+        var staged: [SystemChord: Registration] = [:]
         var failed: [Int] = []
-        for (row, chord) in wanted.sorted(by: { $0.key < $1.key }) {
-            if let retained = active[chord] {
-                next[chord] = retained
-                routes[retained.id] = row
-                continue
+        for (index, table) in wanted.enumerated() where !table.isEmpty {
+            let offset = index * 4
+            guard owners[index].installHandler() else { failed += table.keys.sorted().map { offset + $0 }; continue }
+            for (row, chord) in table.sorted(by: { $0.key < $1.key }) {
+                guard staged[chord] == nil else { failed.append(offset + row); continue }
+                if let retained = old[chord] {
+                    staged[chord] = retained
+                    continue
+                }
+                let token = EventHotKeyID(signature: Self.signature, id: Self.nextID)
+                Self.nextID &+= 1
+                var ref: EventHotKeyRef?
+                guard chord.valid, !chord.reserved,
+                      RegisterEventHotKey(chord.key, chord.modifiers, token, GetApplicationEventTarget(),
+                                          OptionBits(kEventHotKeyExclusive), &ref) == noErr,
+                      let ref else { failed.append(offset + row); continue }
+                staged[chord] = Registration(id: token.id, ref: ref)
             }
-            let token = EventHotKeyID(signature: Self.signature, id: nextID)
-            nextID &+= 1
-            var ref: EventHotKeyRef?
-            guard chord.valid, !chord.reserved,
-                  RegisterEventHotKey(chord.key, chord.modifiers, token, GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref) == noErr,
-                  let ref else { failed.append(row); continue }
-            next[chord] = Registration(id: token.id, ref: ref)
-            routes[token.id] = row
         }
         if !partial && !failed.isEmpty {
-            for (chord, item) in next where active[chord] == nil { UnregisterEventHotKey(item.ref) }
+            for (chord, item) in staged where old[chord] == nil { UnregisterEventHotKey(item.ref) }
             return failed
         }
-        for (chord, item) in active where next[chord] == nil { UnregisterEventHotKey(item.ref) }
-        active = next
-        routing = routes
+        for (chord, item) in old where staged[chord] == nil { UnregisterEventHotKey(item.ref) }
+        for (index, owner) in owners.enumerated() {
+            owner.active = [:]
+            owner.routing = [:]
+            for (row, chord) in wanted[index] where !failed.contains(index * 4 + row) {
+                guard let item = staged[chord] else { continue }
+                owner.active[chord] = item
+                owner.routing[item.id] = row
+            }
+        }
         return failed
     }
 

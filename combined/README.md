@@ -1,0 +1,66 @@
+# SayThru 0.5.2 Preview 整合試用版（36）
+
+## 安裝或更新
+
+1. [下載 Mac 整合版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.2/SayThru-0.5.2-Mac.zip)。需要 macOS 13 或以上。支援 Apple Silicon，同時提供 Intel 程式碼，未喺 Intel 實機測試。本機簽署，未經 Apple 公證。
+2. 備份現有程式同設定，退出舊版 SayThru、Lite 或 Codex Dictation Relay。解壓後將 `SayThru.app` 放入「應用程式」。升級時沿用原來安裝位置，避免開兩份。毋須執行舊版安裝指令。
+3. 打開程式，喺選單列揀波形圖示。若更新後快捷鍵冇反應，先喺「系統設定 → 私隱與保安」核對「輸入監察」及「輔助使用」，再按系統提示重開。
+4. 整合版嘅新版本請到 [GitHub 發佈頁](https://github.com/yooyoyoy1234/SayThru/releases) 手動下載。程式內置嘅舊版更新檢查未支援整合版。
+
+**Mac installation.** Quit earlier versions, back up the app and settings, then drag `SayThru.app` to Applications. Open it from there and check the waveform menu. The preview is locally signed and has not been notarized by Apple. Updates may require fresh permission grants. Download updates manually from GitHub.
+
+## 快捷鍵同權限
+
+沿用完整版設定及語音檔位置。首次開啟可以先揀功能。聽寫同語音翻譯需要咪高峰、語音辨識、輔助使用同輸入監察。畫面翻譯喺擷取時先要求螢幕錄製，冇輸入監察仍可以用選單圈選。讀語音檔用語音辨識，揀 WhatsApp 訊息另需輔助使用。更換本機簽署嘅版本後可能要重新批准。選單內可更改設定。
+
+| 操作 | 用途 |
+|---|---|
+| 喺 Codex 長按右 Option | 原生聽寫。開啟「Codex 右 Option · 自動切換輸入法」後會暫借 ABC 或 US，等貼上後還原。要 macOS 14.2 或以上，並已將原生長按鍵設定為右 Option。 |
+| 長按右 Command | 獨立聽寫。沿用舊偏好，可喺「語音輸入」改語言、重新辨識或清除上一段。主選單可以補貼上一句、暫停聽寫同自訂快捷鍵。 |
+| 同時長按右 Command ＋ 右 Option | 翻譯語音到草稿，唔會自動傳送。 |
+| 左 Control ＋ 左 Option | 圈選或停止畫面翻譯。 |
+| 波形選單 | 設定閱讀及回覆語言、語境修正、個別程式偏好、WhatsApp 語音翻譯及語音檔。 |
+
+圈選持續畫面翻譯時，桌面檔名同資料夾名會保留原文。如果範圍內只有桌面，偵測到似檔名嘅文字時會短暫顯示「已略過桌面檔名」。每次圈選最多一次，提示消失後持續翻譯仍然開住。圈選範圍同時有程式視窗時，會繼續處理視窗入面嘅文字。
+
+## Codex 右 Option
+
+獨立聽寫同翻譯毋須另裝快捷鍵工具。想喺 Codex 用原生聽寫，可以先喺 Codex 將長按鍵設為右 Option。另附嘅 `codex-dictation-shortcut` 只供檢查同設定呢粒掣。喺解壓後嘅工具資料夾執行 `zsh scripts/setup.zsh check` 可以先核對現有設定。請勿喺冇指定操作嘅情況下執行腳本。
+
+若手動轉咗輸入法，助手會尊重新選擇。切走視窗會延後還原。遇到敏感輸入框、未完成選字或快捷鍵衝突時，助手可能唔會切換。右 Option 嘅錄音及草稿由 Codex 本身處理。切換功能只適用於 Codex。
+
+還原時退出整合版，移開 SayThru.app，將備份嘅舊版程式放返原位。若需撤銷另外安裝嘅快捷鍵，先檢查有冇修改紀錄，無修改就唔使 undo。
+
+## 新用法
+
+- 舊用家喺波形選單 → 設定 → 開始設定，可以重新進入引導。揀語音輸入，確認權限後試按住快捷鍵講一句，練習結果只出喺試講視窗。
+- 語音輸入同語音翻譯可以分別設定講嘅語言。翻譯語言 → 揀我講、我想睇、我想用嚟覆及語氣 → 加入常用 → 儲存。之後喺主選單「常用語言組合」切換。個別程式偏好優先。切返普通翻譯時會關閉語境修正下隱藏嘅帳戶補譯選項。
+- 搜尋到個語言，仍要睇呢部機支唔支援。可用狀態係指普通本機語音翻譯。繁簡書面語改寫可揀語氣，用「試譯一句」核對本機語境修正結果，試譯唔會用帳戶。
+- 浮窗顯示收音強弱、時間同取消掣。未能核對出字時，先睇文字框，確認冇字先手動重試。補貼會重新檢查當前輸入位置。保留最近一次結果，唔建立永久聽寫歷史。
+- 偵測到重複快捷鍵就保留可用項目，開「自訂快捷鍵」處理有衝突嘅組合。舊有快捷鍵偏好唔會自動覆寫。
+
+## 文字處理
+
+提示只檢查有冇視窗同文字，唔會查閱桌面檔案清單，亦唔會將被略過嘅檔名交去翻譯。牆紙或縮圖有字可能誤觸提示，太細嘅字亦有機會偵測唔到。預覽程式入面開啟嘅桌面截圖屬於視窗內容。
+
+普通本機翻譯需要 macOS 26 或以上同已安裝嘅相應語言組合。開啟 Codex 帳戶補譯前，請先確認你願意將待譯文字交畀該服務。聽寫可以改寫剪貼簿內容，貼上前請檢查現有草稿。
+
+## 本機編譯
+
+由專案根目錄執行
+
+```zsh
+SAYTHRU_COMBINED=1 zsh full/codex-ime-dictation/scripts/build-relay.zsh /tmp/SayThru.app
+zsh combined/codex-dictation-shortcut/scripts/setup.zsh check
+```
+
+## 開發測試
+
+喺專案根目錄執行。視窗測試會短暫顯示測試視窗，輸入測試需要已有輔助使用權限。語音測試只用合成錄音同已安裝嘅本機資源。
+
+```zsh
+zsh combined/tests/ExperienceCheck.zsh
+zsh full/tests/DirectDelivery.zsh
+zsh full/tests/DirectDelivery.zsh --speech
+zsh full/tests/LongHold.zsh --live
+```

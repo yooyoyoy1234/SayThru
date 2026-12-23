@@ -1,5 +1,22 @@
 import AppKit
 
+#if SAYTHRU_COMBINED
+extension LiteKey {
+    var shortcutLabel: String {
+        switch self {
+        case .leftOption: return RelayUI.text("Left") + " ⌥ Option"
+        case .leftControl: return RelayUI.text("Left") + " ⌃ Control"
+        case .rightCommand: return RelayUI.text("Right") + " ⌘ Command"
+        default: return rawValue.uppercased()
+        }
+    }
+}
+
+extension RelayBindings {
+    func conflict(with key: LiteKey) -> Int? { conflict(withDictation: key.binding) }
+}
+#endif
+
 extension RelayBindings {
     static func title(_ mask: UInt64) -> String {
         modifiers.filter { mask & $0.bit != 0 }.map { RelayUI.text($0.side) + " " + $0.symbol }.joined(separator: " + ")
@@ -26,14 +43,38 @@ final class ShortcutWindow: NSObject {
     private let warning = NSTextField(wrappingLabelWithString: "")
     private let save = NSButton()
     private var apply: ((RelayBindings) -> [Int])?
+#if SAYTHRU_COMBINED
+    private let dictationPopup = NSPopUpButton()
+    private var selectedHold: LiteKey {
+        LiteKey(rawValue: dictationPopup.selectedItem?.representedObject as? String ?? "") ?? .rightCommand
+    }
+    private let names = ["Alternative dictation · hold", "Translate voice · hold", "Screen · tap", "Screen alternative · tap"]
+#else
     private let names = ["Extra dictation · hold", "Translate voice · hold", "Screen · tap", "Screen alternative · tap"]
+#endif
 
     override init() {
         super.init()
         panel.title = RelayUI.text("Keyboard shortcuts")
         panel.isReleasedWhenClosed = false
         let caption = NSTextField(wrappingLabelWithString: RelayUI.text("Choose two side-specific modifiers, or add a key. Letters and numbers require Control or Command. With a key, either side works. F1–F12 can be used alone."))
+#if SAYTHRU_COMBINED
+        let note = NSTextField(wrappingLabelWithString: RelayUI.text("In Codex, hold Right Option for native dictation. For a two-key shortcut, press both keys together."))
+        let primary = NSTextField(labelWithString: RelayUI.text("Dictation · hold"))
+        primary.font = .boldSystemFont(ofSize: 13)
+        dictationPopup.setAccessibilityLabel(primary.stringValue)
+        dictationPopup.setAccessibilityIdentifier("dictation-shortcut")
+        for key in LiteKey.allCases {
+            dictationPopup.addItem(withTitle: key.shortcutLabel)
+            dictationPopup.lastItem?.representedObject = key.rawValue
+        }
+        dictationPopup.target = self
+        dictationPopup.action = #selector(validateSelection)
+        let primaryRow = NSStackView(views: [primary, dictationPopup])
+        primaryRow.spacing = 16
+#else
         let note = NSTextField(wrappingLabelWithString: RelayUI.text("Right Option stays with native dictation. Extra dictation uses Apple Speech."))
+#endif
         note.textColor = .secondaryLabelColor
         let headers = ["", "Left", "Right", "Key", ""].map { title -> NSView in
             let label = NSTextField(labelWithString: title.isEmpty ? "" : RelayUI.text(title))
@@ -98,7 +139,14 @@ final class ShortcutWindow: NSObject {
         cancel.keyEquivalent = "\u{1b}"
         let reset = NSButton(title: RelayUI.text("Restore defaults"), target: self, action: #selector(restore))
         let actions = NSStackView(views: [reset, NSView(), cancel, save])
+#if SAYTHRU_COMBINED
+        let line = NSBox()
+        line.boxType = .separator
+        let stack = NSStackView(views: [primaryRow, note, line, caption, grid, warning, actions])
+        line.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+#else
         let stack = NSStackView(views: [caption, grid, note, warning, actions])
+#endif
         stack.orientation = .vertical
         stack.spacing = 12
         stack.alignment = .leading
@@ -118,6 +166,22 @@ final class ShortcutWindow: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
+
+#if SAYTHRU_COMBINED
+    func showCombined(_ keys: RightHandShortcut, dictation: RightHandShortcut, key: LiteKey,
+                      review: RelayBindings? = nil, saved: @escaping (RelayBindings, LiteKey) -> Void) {
+        if !panel.isVisible {
+            dictationPopup.selectItem(at: dictationPopup.indexOfItem(withRepresentedObject: key.rawValue))
+        }
+        show(review ?? keys.bindings) { [weak self] next in
+            guard let self else { return [] }
+            let choice = self.selectedHold
+            let failed = keys.applyCombined(next, dictation: dictation, hold: choice.binding)
+            if failed.isEmpty { saved(next, choice) }
+            return failed
+        }
+    }
+#endif
 
     private func mask(_ row: Int) -> UInt64 {
         RelayBindings.modifiers.enumerated().reduce(UInt64(0)) { result, entry in
@@ -189,7 +253,16 @@ final class ShortcutWindow: NSObject {
     }
 
     @objc private func validateSelection() {
-        let issue = selection.issue
+        let next = selection
+#if SAYTHRU_COMBINED
+        if let row = next.conflict(with: selectedHold) {
+            warning.stringValue = RelayUI.text("Two shortcuts overlap. Change one or clear its row.") + "\n" +
+                RelayUI.text("Dictation · hold") + " / " + RelayUI.text(names[row]) + " · " + selectedHold.shortcutLabel
+            save.isEnabled = false
+            return
+        }
+#endif
+        let issue = next.issue
         save.isEnabled = issue == nil
         switch issue {
         case .reserved: warning.stringValue = RelayUI.text("Reserved shortcut. Choose another combination.")
@@ -199,7 +272,18 @@ final class ShortcutWindow: NSObject {
         case nil: warning.stringValue = ""
         }
     }
-    @objc private func restore() { display(RelayBindings()) }
+    @objc private func restore() {
+#if SAYTHRU_COMBINED
+        dictationPopup.selectItem(at: dictationPopup.indexOfItem(withRepresentedObject: LiteKey.rightCommand.rawValue))
+#endif
+        display(RelayBindings())
+    }
+    private func failureTitle(_ row: Int, in next: RelayBindings) -> String {
+#if SAYTHRU_COMBINED
+        if row == 4 { return RelayUI.text("Dictation · hold") + " · " + selectedHold.shortcutLabel }
+#endif
+        return RelayUI.text(names[row]) + " · " + next.title(for: row)
+    }
     @objc private func close() { panel.orderOut(nil) }
     @objc private func commit() {
         let next = selection
@@ -207,7 +291,7 @@ final class ShortcutWindow: NSObject {
         guard let failed = apply?(next) else { return }
         if !failed.isEmpty {
             warning.stringValue = RelayUI.text("Shortcut unavailable. Choose another combination.") + " " +
-                failed.map { next.title(for: $0) }.joined(separator: ", ")
+                failed.map { failureTitle($0, in: next) }.joined(separator: ", ")
             return
         }
         close()

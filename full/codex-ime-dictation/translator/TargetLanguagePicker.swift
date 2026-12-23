@@ -93,7 +93,13 @@ enum LanguageCatalog {
         ("日本語（日文）", "ja", ["日文", "日語", "日语", "日本語"]),
         ("한국어（韓文）", "ko", ["韓文", "韓語", "韩文", "韩语"]),
         ("Français（法文）", "fr", ["法文", "法語", "法语"]),
-        ("Español（西班牙文）", "es", ["西班牙文", "西班牙語", "西语"])
+        ("Español（西班牙文）", "es", ["西班牙文", "西班牙語", "西语"]),
+        ("ไทย（泰文）", "th", ["泰語","泰文","泰语"]),
+        ("Tiếng Việt（越南文）", "vi", ["越南語","越南文","越南语","越語"]),
+        ("Bahasa Indonesia（印尼文）", "id", ["印尼語","印尼文","印尼语","印度尼西亞語"]),
+        ("Bahasa Melayu（馬來文）", "ms", ["馬來語","馬來文","马来语","馬拉文"]),
+        ("Filipino（菲律賓語）", "fil", ["菲律賓語","菲律賓文","菲律宾语","菲語","菲文"]),
+        ("हिन्दी（印地語）", "hi", ["印地語","印地文","印地语"])
     ]
 
     static func normalized(_ text: String) -> String {
@@ -108,6 +114,9 @@ enum LanguageCatalog {
         let chineseNames = [hongKong, mainland].compactMap { $0.localizedString(forIdentifier: code) }
         let localName = RelayUI.displayLocale.localizedString(forIdentifier: code) ?? ""
         var names = [name, code, englishName, nativeName, localName] + chineseNames + aliases
+        // Prior versions stored the full generated name. Keep it searchable when a
+        // language moves into the featured list.
+        names += (chineseNames + [englishName, nativeName]).filter { !$0.isEmpty }.map { "\($0) [\(code)]" }
         for term in chineseNames where term.hasSuffix("文") || term.hasSuffix("語") || term.hasSuffix("语") {
             let stem = String(term.dropLast())
             names += [stem + "文", stem + "語", stem + "语"]
@@ -142,10 +151,20 @@ enum LanguageCatalog {
         return ranked.flatMap { $0 }
     }
 
+    private static let aliases: [String: Int] = {
+        var index = [String: Int]()
+        for (position, entry) in entries.enumerated() {
+            for term in entry.terms where index[term] == nil { index[term] = position }
+        }
+        // Explicit language identifiers always win over a translated alias.
+        for (position, entry) in entries.enumerated() { index[entry.code.lowercased()] = position }
+        return index
+    }()
+
     static func exact(_ text: String) -> Entry? {
         let query = normalized(text)
-        guard !query.isEmpty else { return nil }
-        return entries.first { $0.code.lowercased() == query } ?? entries.first { $0.terms.contains(query) }
+        guard !query.isEmpty, let index = aliases[query] else { return nil }
+        return entries[index]
     }
 
     static func target(_ name: String) -> LanguageChoice {
@@ -182,7 +201,15 @@ final class TargetLanguagePicker: NSStackView, NSSearchFieldDelegate, NSTableVie
     private var rows = [Row]()
     private var chosen = ""
     private let title: String
-    private(set) var valueForSaving = ""
+    var onChange: (() -> Void)?
+    private(set) var valueForSaving = "" {
+        didSet {
+            guard oldValue != valueForSaving else { return }
+            selection.stringValue = title + "　" + (LanguageCatalog.exact(valueForSaving)?.displayName ?? valueForSaving)
+            selection.toolTip = selection.stringValue
+            onChange?()
+        }
+    }
 
     init(title: String = "譯做", identifier: String = "target-language") {
         self.title = title
@@ -225,8 +252,6 @@ final class TargetLanguagePicker: NSStackView, NSSearchFieldDelegate, NSTableVie
 
     func reset(to value: String) {
         chosen = value
-        selection.stringValue = title + "　" + (LanguageCatalog.exact(value)?.displayName ?? value)
-        selection.toolTip = selection.stringValue
         search.stringValue = ""
         filter()
     }
@@ -271,7 +296,10 @@ final class TargetLanguagePicker: NSStackView, NSSearchFieldDelegate, NSTableVie
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField
             ?? NSTextField(labelWithString: "")
         cell.identifier = identifier
-        cell.stringValue = rows[row].title
+        let fullTitle = rows[row].title
+        let short = fullTitle.components(separatedBy:"　·　").first ?? fullTitle
+        let width = (fullTitle as NSString).size(withAttributes:[.font:cell.font ?? NSFont.systemFont(ofSize:13)]).width
+        cell.stringValue = width > (tableColumn?.width ?? tableView.bounds.width) - 12 ? short : fullTitle
         cell.toolTip = rows[row].title
         cell.lineBreakMode = .byTruncatingTail
         return cell

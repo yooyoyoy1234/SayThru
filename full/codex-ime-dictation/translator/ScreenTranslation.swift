@@ -7,7 +7,7 @@ enum ScreenText {
         var errorDescription: String? {
             switch self {
             case .noText: return "呢個範圍未認到文字。試吓放大文字，再圈近啲。"
-            case .permission: return "macOS 未允許擷取畫面。喺「私隱與保安」開啟「聽寫翻譯」嘅螢幕錄製權限，再圈選一次。"
+            case .permission: return RelayUI.text("Allow screen recording for SayThru, then select the area again.")
             case .capture: return "未能讀取你圈選嘅範圍，請再圈選一次。"
             }
         }

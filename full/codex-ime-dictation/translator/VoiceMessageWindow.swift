@@ -4,7 +4,7 @@ import OSLog
 
 @MainActor final class VoiceMessageWindow: NSObject, NSWindowDelegate {
     private enum Phase { case ready, exporting, recognizing, translating }
-    private let target: () -> LanguageChoice
+    private let target: (Bool) -> LanguageChoice
     private let changed: () -> Void
     private var phase = Phase.ready
     private var session = UUID()
@@ -51,7 +51,7 @@ import OSLog
     private let retry = NSButton(), cloud = NSButton(), copy = NSButton()
     var busy: Bool { phase != .ready }
     var hasResult: Bool { input != nil }
-    init(target:@escaping () -> LanguageChoice, archive:VoiceMessageArchive = .init(), changed:@escaping () -> Void) {
+    init(target:@escaping (Bool) -> LanguageChoice, archive:VoiceMessageArchive = .init(), changed:@escaping () -> Void) {
         self.target = target; self.archive = archive; self.changed = changed; super.init()
     }
 
@@ -123,7 +123,7 @@ import OSLog
             }
         }
         clear(); prepare()
-        let choice = target(); selectedTarget = choice
+        let choice = target(next != nil); selectedTarget = choice
         sourceLabel.stringValue = RelayUI.text("Transcript")
         targetLabel.stringValue = RelayUI.text("Translation") + " · " + (LanguageCatalog.exact(choice.name)?.displayName ?? choice.name)
         original.string = ""; translated.string = ""
@@ -301,7 +301,7 @@ import OSLog
     }
     @objc private func again() {
         guard !busy else { return }
-        selectedTarget = target()
+        selectedTarget = target(anchor != nil)
         if let choice = selectedTarget { targetLabel.stringValue = RelayUI.text("Translation")+" · "+(LanguageCatalog.exact(choice.name)?.displayName ?? choice.name) }
         recognize(online:false)
     }

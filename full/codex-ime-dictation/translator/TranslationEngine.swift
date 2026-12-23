@@ -23,7 +23,11 @@ enum DraftTranslation {
         case .pair(let from, let to):
             #if canImport(Translation) && compiler(>=6.2)
             if #available(macOS 26.0, *) {
-                let value = try await Installed.shared.single(text, from: from, to: to, speech: spokenLocale != nil)
+                // The ordinary translator often reads 最近 as "recently" even
+                // when it modifies the place in a directions question.
+                let source = spokenLocale != nil && from.languageCode?.identifier == "zh"
+                    ? SpeechRevision.directions(text) : text
+                let value = try await Installed.shared.single(source, from: from, to: to, speech: spokenLocale != nil)
                 if screenSource != nil, let issue = SpeechRevision.screenIssue(value, source: text, target: target) {
                     return try await SpeechRevision.repairCaption(value, source: text, from: Locale(identifier: from.maximalIdentifier), target: target, issue: issue)
                 }
@@ -35,6 +39,31 @@ enum DraftTranslation {
     }
 
     private enum Route { case ready(String), pair(Locale.Language, Locale.Language) }
+
+    private static func translationLanguage(_ language: Locale.Language) -> Locale.Language {
+        // The Cantonese text model identifies itself as zh-HK.
+        language.maximalIdentifier == "yue-Hant-HK" ? Locale.Language(identifier: "zh-HK") : language
+    }
+
+    enum PairStatus { case installed, needsDownload, unavailable, sameLanguage }
+
+    /// Query the same on-device routes as speech. This never starts a download
+    /// and makes no promise about optional rewriting or account translation.
+    static func pairStatus(spoken: Locale, target: LanguageChoice) async -> PairStatus {
+        guard let code = target.code else { return .unavailable }
+        let source = translationLanguage(spoken.language)
+        let destination = translationLanguage(Locale.Language(identifier: code))
+        if source.minimalIdentifier == destination.minimalIdentifier { return .sameLanguage }
+        if source.languageCode?.identifier == "zh", destination.languageCode?.identifier == "zh" { return .unavailable }
+        if destination.region == nil, source.languageCode == destination.languageCode,
+           source.script == destination.script { return .sameLanguage }
+        #if canImport(Translation) && compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            return await Installed.shared.status(from: source, to: destination)
+        }
+        #endif
+        return .unavailable
+    }
 
     private static func route(_ text: String, to target: LanguageChoice, spokenLocale: Locale?,
                               screenSource: Locale?) throws -> Route {
@@ -53,11 +82,7 @@ enum DraftTranslation {
         }
         let hint = speechLanguage(spokenLocale, compatibleWith: text)
         let source = try screenSource?.language ?? identify(text, hint: hint)
-        var destination = Locale.Language(identifier: code)
-        if destination.languageCode?.identifier == "yue" && destination.maximalIdentifier == "yue-Hant-HK" {
-            // Apple's Cantonese text model identifies itself as zh-HK.
-            destination = Locale.Language(identifier: "zh-HK")
-        }
+        let destination = translationLanguage(Locale.Language(identifier: code))
         if source.languageCode?.identifier == "zh", destination.languageCode?.identifier == "zh" {
             // A Chinese script guess alone cannot establish Mandarin/Cantonese equivalence.
             if source.minimalIdentifier == destination.minimalIdentifier,
@@ -197,6 +222,20 @@ enum DraftTranslation {
         private let availability = LanguageAvailability()
         private var sessions: [(key: String, session: TranslationSession)] = []
 
+        func status(from: Locale.Language, to: Locale.Language) async -> PairStatus {
+            #if compiler(>=6.3)
+            if #available(macOS 26.4, *),
+               await LanguageAvailability(preferredStrategy: .highFidelity).status(from: from, to: to) == .installed {
+                return .installed
+            }
+            #endif
+            switch await availability.status(from: from, to: to) {
+            case .installed: return .installed
+            case .supported: return .needsDownload
+            default: return .unavailable
+            }
+        }
+
         private func session(from: Locale.Language, to: Locale.Language, lane: String) async throws -> TranslationSession {
             let key = lane + "/" + from.minimalIdentifier + "/" + to.minimalIdentifier
             if let index = sessions.firstIndex(where: { $0.key == key }) {
@@ -214,13 +253,12 @@ enum DraftTranslation {
             let value: TranslationSession
             if let preferred { value = preferred }
             else {
-                let languages = await availability.supportedLanguages
-                guard let source = languages.first(where: { $0.minimalIdentifier == from.minimalIdentifier }),
-                      let target = languages.first(where: { $0.minimalIdentifier == to.minimalIdentifier }),
-                      await availability.status(from: source, to: target) == .installed else {
+                // Let the system resolve compatible regional variants (e.g. ar
+                // with ar-SA). A literal tag comparison rejects installed pairs.
+                guard await availability.status(from: from, to: to) == .installed else {
                     throw LocalError("本機未有可用嘅「\(from.minimalIdentifier) → \(to.minimalIdentifier)」語言組合。")
                 }
-                value = TranslationSession(installedSource: source, target: target)
+                value = TranslationSession(installedSource: from, target: to)
             }
             try Task.checkCancellation()
             sessions.removeAll { $0.key == key }
