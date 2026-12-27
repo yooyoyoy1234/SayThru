@@ -1,4 +1,13 @@
-# SayThru 0.5.4 Preview Mac 整合試用版（39）
+# SayThru 0.5.5 Preview Mac 整合試用版（40）
+
+## 公開版簽署 · Public release signing
+
+由 0.5.5 開始，Mac 整合版使用固定自簽憑證。由 0.5.4 或更早版本升級時，可能需要重新授權。新身份旨在減少日後更新重複授權，未喺另一部 Mac 驗證權限沿用。macOS 可能阻止開啟。唔需要安裝憑證、改信任設定或關閉系統保護。已有個人固定簽署版嘅用戶，請沿用原有製作方式。
+
+The first transition may require fresh permissions. Retention across updates on other Macs is unverified. macOS may block this preview. Do not install a certificate or disable security protections. Keep using your own signing process if you maintain a separate personal build.
+
+- 公開憑證名稱 / Certificate name　`SayThru Public Releases 01`
+- 公開憑證指紋 / Certificate SHA-256　`1b469a29df60bcee545113621e9f5fb95a544d4a98109d63091ba1738baf6f14`
 
 ## 跨程式聽寫
 
@@ -15,12 +24,12 @@
 
 ## 安裝或更新
 
-1. [下載 Mac 整合版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.4/SayThru-0.5.4-Mac.zip)。需要 macOS 13 或以上。支援 Apple Silicon，同時提供 Intel 程式碼，未喺 Intel 實機測試。本機簽署，未經 Apple 公證。
+1. [下載 Mac 整合版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.5/SayThru-0.5.5-Mac.zip)。需要 macOS 13 或以上。支援 Apple Silicon，同時提供 Intel 程式碼，未喺 Intel 實機測試。固定自簽，未經 Apple 公證。
 2. 備份現有程式同設定，退出舊版 SayThru、Lite 或 Codex Dictation Relay。解壓後將 `SayThru.app` 放入「應用程式」。升級時沿用原來安裝位置，避免開兩份。毋須執行舊版安裝指令。
 3. 打開程式，喺選單列揀波形圖示。若更新後快捷鍵冇反應，先喺「系統設定 → 私隱與保安」核對「輸入監察」及「輔助使用」，再按系統提示重開。
 4. 整合版嘅新版本請到 [GitHub 發佈頁](https://github.com/yooyoyoy1234/SayThru/releases) 手動下載。程式內置嘅舊版更新檢查未支援整合版。
 
-**Mac installation.** Quit earlier versions, back up the app and settings, then drag `SayThru.app` to Applications. Open it from there and check the waveform menu. The preview is locally signed and has not been notarized by Apple. Updates may require fresh permission grants. Download updates manually from GitHub.
+**Mac installation.** Quit earlier versions, back up the app and settings, then drag `SayThru.app` to Applications. Open it from there and check the waveform menu. The preview uses a stable self-signed release certificate and has not been notarized by Apple. Updates may require fresh permission grants. Download updates manually from GitHub.
 
 ## 快捷鍵同權限
 
@@ -79,4 +88,20 @@ zsh combined/tests/GenericInput.zsh --panel
 zsh full/tests/DirectDelivery.zsh
 zsh full/tests/DirectDelivery.zsh --speech
 zsh full/tests/LongHold.zsh --live
+```
+
+## 維護者發佈 · Maintainer release
+
+一般下載者毋須執行。下列流程只限維護者喺私人暫存目錄，從已核對嘅原始碼建立新版本。唔好重新簽署下載檔。先確認發佈用鑰匙圈身份同本機公開憑證仍然可用。缺失時停止，唔好上載中間版本。發佈前核對上一版公開簽署同新版本互認。
+
+Run from the repository root on the release Mac. Only package the final SayThru.app after the signing step succeeds. For a local version check without starting dictation, run the executable with `--saythru-version`.
+
+```zsh
+set -eu
+root="$PWD"
+stage=$(mktemp -d)
+unset RELAY_SIGN_IDENTITY
+SAYTHRU_COMBINED=1 zsh full/codex-ime-dictation/scripts/build-relay.zsh "$stage/Intermediate.app"
+(cd "$stage" && zsh "$root/combined/sign-public.zsh")
+"$stage/SayThru.app/Contents/MacOS/DictationRelay" --saythru-version
 ```

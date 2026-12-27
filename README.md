@@ -1,14 +1,16 @@
 # SayThru
 
-**[下載 SayThru 0.5.4 · Mac 整合試用版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.4/SayThru-0.5.4-Mac.zip)** · [安裝及快捷鍵](combined/README.md) · [發佈說明及檔案核對](https://github.com/yooyoyoy1234/SayThru/releases/tag/saythru-v0.5.4)
+**[下載 SayThru 0.5.5 · Mac 整合試用版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.5/SayThru-0.5.5-Mac.zip)** · [安裝及快捷鍵](combined/README.md) · [發佈說明及檔案核對](https://github.com/yooyoyoy1234/SayThru/releases/tag/saythru-v0.5.5)
 
 一個選單列程式，可以聽寫、輸入翻譯草稿、圈選畫面翻譯同處理語音訊息。圈選範圍只有桌面時，偵測到似檔名嘅文字會顯示「已略過桌面檔名」。原本檔名同資料夾名會保留。
 
+**0.5.5 起，Mac 整合版沿用固定公開簽署身份。** 由舊版升級可能要重新授權。日後沿用權限仍視乎 macOS 嘅判斷。公開版未經 Apple 公證，macOS 可能阻止開啟。毋須安裝或信任額外憑證。
+
 0.5.4 加入「原位補貼」，並改善微信首次貼上。每句只自動嘗試一次。見到「草稿已保留」時，請先確定輸入框冇出字再補貼。微信流程只喺模擬輸入框測試過。
 
-退出舊版，解壓後將 `SayThru.app` 放到「應用程式」再打開。適用於 macOS 13 或以上，本機簽署，未經 Apple 公證。換版後可能要重新批准權限。請勿同時執行 Lite、舊版 Relay 同整合版。
+退出舊版，解壓後將 `SayThru.app` 放到「應用程式」再打開。適用於 macOS 13 或以上，採用固定自簽。請勿同時執行 Lite、舊版 Relay 同整合版。
 
-[Codex 右 Option 快捷鍵設定工具（選用）](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.4/SayThru-0.5.4-Codex-Shortcut-Skill.zip) · [使用條件](combined/README.md#codex-右-option)
+[Codex 右 Option 快捷鍵設定工具（選用）](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.5/SayThru-0.5.5-Codex-Shortcut-Skill.zip) · [使用條件](combined/README.md#codex-右-option)
 
 **[下載 SayThru Lite 0.3.1 · Mac 試用版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip)** · [交畀 Antigravity 安裝](lite/Antigravity.md) · [使用說明](lite/README.md)
 
@@ -31,7 +33,7 @@
 
 | Choose a download | What you get |
 | --- | --- |
-| [SayThru 0.5.4 · Mac Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.4/SayThru-0.5.4-Mac.zip) | Dictation, translated drafts, live screen translation and voice messages in one menu bar app. Quit older versions first. Drag SayThru.app to Applications. Locally signed, not notarized. |
+| [SayThru 0.5.5 · Mac Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.5/SayThru-0.5.5-Mac.zip) | Dictation, translated drafts, live screen translation and voice messages in one menu bar app. Quit older versions first. Drag SayThru.app to Applications. Self-signed with a stable public release identity since 0.5.5. Not notarized. macOS may block launch or request permissions again. |
 | [SayThru Lite 0.3.1 · Mac Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-lite-v0.3.1/SayThru-Lite-0.3.1-Mac.zip) | Standalone dictation for macOS 13+. Hold left Option to speak and release to insert a draft. Configurable shortcut, no Codex account required. Locally signed, not notarized. |
 | [聽寫＋翻譯 · Mac Beta 16 Preview](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-16/Codex-IME-Dictation-Beta-16-Preview-Mac.zip) | Mac menu bar app for dictation, translated drafts, live screen translation, WhatsApp voice messages and optional Agent Connect setup. |
 | [Windows x64 · Experimental](https://github.com/yooyoyoy1234/SayThru/releases/download/desktop-beta-1/Screen-Translate-Windows-x64-beta.1.zip) | Standalone live screen translation and voice drafts. Bundled offline models, approximately 1.17 GB. |

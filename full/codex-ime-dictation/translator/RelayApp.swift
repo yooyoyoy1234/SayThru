@@ -1206,6 +1206,15 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
 @main
 enum RelayMain {
     @MainActor static func main() {
+#if SAYTHRU_COMBINED
+        // Report the packaged version without starting dictation or requesting access.
+        if Array(CommandLine.arguments.dropFirst()) == ["--saythru-version"] {
+            guard let channel = Bundle.main.object(forInfoDictionaryKey: "DictationRelayChannel") as? String,
+                  let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { exit(2) }
+            print("\(channel) (\(build))")
+            return
+        }
+#endif
         if CommandLine.arguments.dropFirst().first == "--translate-stdio" {
             struct Request: Decodable { let text: String; let target: String?; let source: String? }
             Task { @MainActor in
