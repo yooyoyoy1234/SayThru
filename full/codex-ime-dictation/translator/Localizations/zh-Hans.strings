@@ -256,3 +256,6 @@
 "Speech recognition is needed to transcribe audio files." = "音频转文字需要语音识别权限。";
 "Allow screen recording for SayThru, then select the area again." = "请允许 SayThru 录制屏幕，然后重新选择区域。";
 "Skipped desktop filenames" = "已跳过桌面文件名";
+"Retry here" = "原位重贴";
+"Input position changed. Copy the draft instead." = "输入位置已更改，请复制草稿。";
+"Clipboard changed. Your draft is safe." = "剪贴板已更改，草稿已保留。";

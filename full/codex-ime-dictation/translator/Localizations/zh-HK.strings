@@ -256,3 +256,6 @@
 "Speech recognition is needed to transcribe audio files." = "語音檔轉文字需要「語音辨識」權限。";
 "Allow screen recording for SayThru, then select the area again." = "請開啟 SayThru 嘅螢幕錄製權限，再圈選範圍。";
 "Skipped desktop filenames" = "已略過桌面檔名";
+"Retry here" = "原位補貼";
+"Input position changed. Copy the draft instead." = "輸入位置變咗，可以複製草稿。";
+"Clipboard changed. Your draft is safe." = "剪貼簿有變動，草稿已保留。";

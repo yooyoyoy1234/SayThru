@@ -33,7 +33,7 @@ struct LiteMemory {
     var lastRoute: Route?
   }
   private var draft: Draft?
-  private var verified: [String: Route] = [:]
+  private var preferred: [String: Route] = [:]
   static let lifetime: TimeInterval = 300
   static func line(_ raw: String) -> String {
     raw.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
@@ -52,12 +52,14 @@ struct LiteMemory {
     if retry, let d = draft, d.lastApp == app, let last = d.lastRoute {
       return last == .direct ? .automatic : .direct
     }
-    return verified[app] ?? .automatic
+    return preferred[app] ?? .automatic
   }
-  mutating func record(_ app: String, direct: Bool, confirmed: Bool) {
+  mutating func record(_ app: String, direct: Bool, confirmed: Bool, inPlaceRetry: Bool = false) {
     let route: Route = direct ? .direct : .automatic
     draft?.lastApp = app
     draft?.lastRoute = route
-    if confirmed { verified[app] = route }
+    // A deliberate retry selects a method even in editors that cannot
+    // report their text. It does not confirm insertion or authorize a second write.
+    if confirmed || inPlaceRetry { preferred[app] = route }
   }
 }

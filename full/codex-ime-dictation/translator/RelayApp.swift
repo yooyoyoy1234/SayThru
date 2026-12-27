@@ -869,7 +869,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     savedResult = receipt == .verified ? "" : translated
 #if SAYTHRU_COMBINED
                     if receipt == .verified { voicePanel.present(RelayUI.text("Inserted"),seconds:1.4) }
-                    else { offerTranslation() }
+                    else { offerTranslation(at: dest) }
 #endif
                     recoveryText.string = savedResult
                     recoveryNote.stringValue = RelayUI.text("Translation")
@@ -878,7 +878,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 catch {
                     let reason = (error as? DraftDestination.DeliveryError)?.rawValue ?? "unknown"
                     log.notice("Could not complete insertion: \(reason, privacy: .public)")
-                    saveForRecovery(source:"",result:translated,choice:nil,note:error.localizedDescription,id:id); return
+                    saveForRecovery(source:"",result:translated,choice:nil,note:error.localizedDescription,id:id, retryAt: dest); return
                 }
                 guard id == activeRequest else { return }
                 finish()
@@ -899,22 +899,27 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatus()
     }
 #if SAYTHRU_COMBINED
-    private func offerTranslation() {
-        let translated = !savedResult.isEmpty
-        let primary: (String, () -> Void) = translated ?
-            ("Retry paste", { [weak self] in self?.retryTranslation() }) :
-            ("Show last result…", { [weak self] in self?.showRecovery() })
-        voicePanel.present(RelayUI.text("Draft kept"),note:RelayUI.text(translated ? "Check the text field before retrying." : "Translation failed. Your original text is available."),
-            buttons:[primary,("Copy",{ [weak self] in self?.copyResult() })],seconds:9)
+    private func offerTranslation(at target: DraftDestination? = nil, moved: Bool = false) {
+        var buttons: [(String, () -> Void)] = []
+        if savedResult.isEmpty {
+            buttons.append(("Show last result…", { [weak self] in self?.showRecovery() }))
+        } else if let target, target.armInPlaceRetry() {
+            buttons.append(("Retry here", { [weak self] in self?.insertSavedTranslation(from: target) }))
+        }
+        buttons.append(("Copy", { [weak self] in self?.copyResult() }))
+        let note = moved ? "Input position changed. Copy the draft instead." :
+            (savedResult.isEmpty ? "Translation failed. Your original text is available." : "Check the text field before retrying.")
+        voicePanel.present(RelayUI.text("Draft kept"), note:RelayUI.text(note), buttons:buttons, seconds:9)
     }
 
-    // Only a deliberate click can send the retained translation to a new field.
-    @objc private func retryTranslation() {
+    // Only a deliberate menu command can target a different editor.
+    @objc private func retryTranslation() { insertSavedTranslation(from: nil) }
+    private func insertSavedTranslation(from original: DraftDestination?) {
         guard idle, !savedResult.isEmpty else { return }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier,
-              let target = try? DraftDestination.capture(expectedPID:pid) else {
-            voicePanel.present(RelayUI.text("請點入文字框"),seconds:3)
+              let target = try? original?.retryInPlace() ?? DraftDestination.capture(expectedPID:pid, manualPaste:true) else {
+            offerTranslation(moved: true)
             return
         }
         let value = savedResult, keep = copyDraft
@@ -923,7 +928,12 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatus()
         job = Task { [weak self] in
             guard let self else { return }
-            let receipt = try? await target.deliverInPlace(value,keepCopy:keep)
+            let receipt: DraftDestination.Receipt?
+            if keep, original?.usedDirectInput == true {
+                receipt = try? await target.copyAndPaste(value)
+            } else {
+                receipt = try? await target.deliverInPlace(value, keepCopy: keep, preferDirect: original?.copiedDraft == true)
+            }
             guard !Task.isCancelled else { return }
             if receipt == .verified {
                 savedResult = ""
@@ -934,7 +944,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 #endif
-    private func saveForRecovery(source: String, result: String, choice: LanguageChoice?, note: String, id: UUID, revision: TranslationInput? = nil) {
+    private func saveForRecovery(source: String, result: String, choice: LanguageChoice?, note: String, id: UUID, revision: TranslationInput? = nil, retryAt: DraftDestination? = nil) {
         guard activeRequest == id else { return }
         if result.isEmpty { log.notice("Transcript available for translation retry") }
         else { log.notice("Translation available for manual copy") }
@@ -947,7 +957,7 @@ private final class Relay: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activity = result.isEmpty ? "待處理" : "譯文可複製"
         refreshStatus()
 #if SAYTHRU_COMBINED
-        offerTranslation()
+        offerTranslation(at: retryAt)
 #endif
         // Keep the user's editor focused. The menu exposes the recoverable result.
     }

@@ -1,8 +1,21 @@
-# SayThru 0.5.2 Preview 整合試用版（36）
+# SayThru 0.5.4 Preview Mac 整合試用版（39）
+
+## 跨程式聽寫
+
+微信只提供輸入區域時，若焦點仍然相同、已開啟保留剪貼簿副本，而且微信「貼上」可用，放手後可直接用該指令一次。聽寫時手動撳「原位補貼」之後，即使讀唔返結果，今次開啟期間下一句亦會優先沿用該程式嘅補貼方法。每句重新核對位置。
+
+點入想輸入嘅位置，按住右 Command 講，放手後檢查草稿。若改過聽寫快捷鍵就用返自己嗰粒。右 Option 仍然由 Codex 處理，SayThru 只可以補貼自己收到嘅草稿。
+
+- 只會自動嘗試輸入一次。未能核對時，先睇有冇出字。冇字先撳「原位補貼」。浮窗唔會搶走游標，亦可以直接撳「複製」。
+- 原位補貼會核對原本嘅程式、視窗同輸入位置。換咗位置可以用選單嘅「貼上上次聽寫」，主動指定而家嘅輸入框，或者自行複製貼上。聽寫草稿最多保留五分鐘，開始新錄音會清除舊一句。
+- 若程式冇公開輸入框資料，原位補貼只可以用佢已啟用嘅「貼上」指令。若連貼上都唔支援，請先複製。密碼欄、組字中或已有選取文字時會拒絕輸入。
+- 成功核對或經手動原位補貼嘅聽寫輸入方式會按程式暫存在記憶體，退出 SayThru 後清除。
+
+**WeChat preview.** When the original input area stays focused and clipboard copies are enabled, SayThru can use WeChat’s enabled Paste command once. Check the field before retrying. The test used a simulated editor. Behaviour in live WeChat chats is unverified.
 
 ## 安裝或更新
 
-1. [下載 Mac 整合版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.2/SayThru-0.5.2-Mac.zip)。需要 macOS 13 或以上。支援 Apple Silicon，同時提供 Intel 程式碼，未喺 Intel 實機測試。本機簽署，未經 Apple 公證。
+1. [下載 Mac 整合版](https://github.com/yooyoyoy1234/SayThru/releases/download/saythru-v0.5.4/SayThru-0.5.4-Mac.zip)。需要 macOS 13 或以上。支援 Apple Silicon，同時提供 Intel 程式碼，未喺 Intel 實機測試。本機簽署，未經 Apple 公證。
 2. 備份現有程式同設定，退出舊版 SayThru、Lite 或 Codex Dictation Relay。解壓後將 `SayThru.app` 放入「應用程式」。升級時沿用原來安裝位置，避免開兩份。毋須執行舊版安裝指令。
 3. 打開程式，喺選單列揀波形圖示。若更新後快捷鍵冇反應，先喺「系統設定 → 私隱與保安」核對「輸入監察」及「輔助使用」，再按系統提示重開。
 4. 整合版嘅新版本請到 [GitHub 發佈頁](https://github.com/yooyoyoy1234/SayThru/releases) 手動下載。程式內置嘅舊版更新檢查未支援整合版。
@@ -60,6 +73,9 @@ zsh combined/codex-dictation-shortcut/scripts/setup.zsh check
 
 ```zsh
 zsh combined/tests/ExperienceCheck.zsh
+zsh combined/tests/WeChatFirst.zsh
+zsh combined/tests/GenericInput.zsh
+zsh combined/tests/GenericInput.zsh --panel
 zsh full/tests/DirectDelivery.zsh
 zsh full/tests/DirectDelivery.zsh --speech
 zsh full/tests/LongHold.zsh --live

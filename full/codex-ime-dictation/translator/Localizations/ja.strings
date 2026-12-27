@@ -256,3 +256,6 @@
 "Speech recognition is needed to transcribe audio files." = "音声ファイルの文字起こしには音声認識の許可が必要です。";
 "Allow screen recording for SayThru, then select the area again." = "SayThru の画面収録を許可し、範囲をもう一度選択してください。";
 "Skipped desktop filenames" = "デスクトップのファイル名をスキップしました";
+"Retry here" = "同じ位置で再試行";
+"Input position changed. Copy the draft instead." = "入力位置が変わりました。下書きをコピーしてください。";
+"Clipboard changed. Your draft is safe." = "クリップボードが変更されました。下書きは保持されています。";

@@ -173,7 +173,8 @@ final class GlobalDictationCompatibility: NSObject {
                 let flags = CGEventSource.flagsState(.combinedSessionState)
                 let mixed = !flags.intersection([.maskCommand,.maskControl,.maskShift,.maskSecondaryFn]).isEmpty || flags.rawValue & 0x20 != 0
                 let down = flags.rawValue & 0x40 != 0
-                if mixed && self.target?.physicalHold == true { self.finish() }
+                // Command-V after release belongs to delivery, not to a new chord.
+                if down && mixed && self.target?.physicalHold == true { self.finish() }
                 self.rightEdge(down: down, mixed: mixed, time: ProcessInfo.processInfo.systemUptime)
             }
         }
@@ -191,7 +192,7 @@ final class GlobalDictationCompatibility: NSObject {
     private func rightEdge(down: Bool, mixed: Bool, time: TimeInterval) {
         guard isEnabled, down != rightDown else { return }
         rightDown = down
-        if mixed { if clock?.phase == .armed { finish() }; return }
+        if mixed && down { finish(); return }
         if down {
             pressTime = time
             if target?.physicalHold == true { finish() }

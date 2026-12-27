@@ -49,9 +49,13 @@ import Speech
     row.target = self
     return row
   }
-  private func offerDraft() {
-    panel.present(RelayUI.text("Draft kept"), note:RelayUI.text("Check the text field before retrying."),
-      buttons:[("Try again",{ [weak self] in self?.retry() }), ("Copy",{ [weak self] in self?.copyLast() })], seconds:9)
+  private func offerDraft(at target: DraftDestination? = nil, note: String = "Check the text field before retrying.") {
+    var buttons: [(String, () -> Void)] = []
+    if let target, target.armInPlaceRetry() {
+      buttons.append(("Retry here", { [weak self] in self?.retryDraft(from: target) }))
+    }
+    buttons.append(("Copy", { [weak self] in self?.copyLast() }))
+    panel.present(RelayUI.text("Draft kept"), note:RelayUI.text(note), buttons:buttons, seconds:9)
   }
   @objc private func copyLast() {
     guard !busy, let text = memory.current(now)?.text else { return }
@@ -513,7 +517,8 @@ import Speech
       } catch { if generation == ticket { failed(error) } }
     }
   }
-  @objc private func retry() {
+  @objc private func retry() { retryDraft(from: nil) }
+  private func retryDraft(from original: DraftDestination?) {
     guard !paused, state == .idle, memory.current(now) != nil else { return }
 #if SAYTHRU_COMBINED
     guard allowed?() != false else { return }
@@ -528,17 +533,17 @@ import Speech
       guard let self, generation == ticket else { return }
       guard let app = NSWorkspace.shared.frontmostApplication,
         app.processIdentifier == requestedPID, let id = app.bundleIdentifier,
-        let dest = try? DraftDestination.capture(expectedPID: app.processIdentifier)
+        let dest = try? original?.retryInPlace() ?? DraftDestination.capture(expectedPID: app.processIdentifier, manualPaste: true)
       else {
         state = .idle
 #if SAYTHRU_COMBINED
-        offerDraft()
+        offerDraft(note: "Input position changed. Copy the draft instead.")
 #endif
         notify("請點入文字框")
         return
       }
       do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-      await insert(dest, app: id, retry: true, ticket: ticket)
+      await insert(dest, app: id, retry: true, ticket: ticket, inPlaceRetry: original != nil)
     }
   }
   private var keepCopy: Bool {
@@ -561,7 +566,7 @@ import Speech
       notify("上一句已保留")
     }
   }
-  private func insert(_ dest: DraftDestination?, app: String, retry: Bool, ticket: UUID) async {
+  private func insert(_ dest: DraftDestination?, app: String, retry: Bool, ticket: UUID, inPlaceRetry: Bool = false) async {
     defer {
       if generation == ticket {
         state = .idle
@@ -572,23 +577,25 @@ import Speech
     guard let dest else {
       retainedDraft(text, retry: retry)
 #if SAYTHRU_COMBINED
-      offerDraft()
+      offerDraft(note: "Input position changed. Copy the draft instead.")
 #endif
       return
     }
-    let direct = retry && memory.route(for: app, retry: true) == .direct
+    let direct = memory.route(for: app, retry: retry) == .direct
+    let previous = memory.current(now)
+    let forcePaste = retry && previous?.lastApp == app && previous?.lastRoute == .direct
     do {
       let receipt: DraftDestination.Receipt
 #if SAYTHRU_COMBINED
       if !keepCopy {
-        receipt = try await dest.deliverInPlace(text,keepCopy:false)
-      } else if retry && memory.current(now)?.lastRoute == .direct {
+        receipt = try await dest.deliverInPlace(text, keepCopy: false, preferDirect: direct)
+      } else if forcePaste {
         receipt = try await dest.copyAndPaste(text)
       } else {
         receipt = try await dest.deliverInPlace(text,preferDirect:direct)
       }
 #else
-      if retry && memory.current(now)?.lastRoute == .direct {
+      if forcePaste {
         receipt = try await dest.copyAndPaste(text)
       } else {
         receipt = try await dest.deliverInPlace(text, preferDirect: direct)
@@ -602,14 +609,11 @@ import Speech
 #if SAYTHRU_COMBINED
       lastDelivery = RelayUI.text(receipt == .verified ? "Inserted" : "Check the text field before retrying.")
       if receipt == .verified { panel.present(lastDelivery,seconds:1.4) }
-      else { panel.present(lastDelivery,buttons:[("Copy",{ [weak self] in self?.copyLast() })],seconds:5) }
+      else { offerDraft(at: retry ? nil : dest) }
 #endif
-      memory.record(app, direct: dest.usedDirectInput, confirmed: receipt == .verified)
+      memory.record(app, direct: dest.usedDirectInput, confirmed: receipt == .verified, inPlaceRetry: inPlaceRetry)
     } catch {
       guard generation == ticket else { return }
-#if SAYTHRU_COMBINED
-      offerDraft()
-#endif
       switch error as? DraftDestination.DeliveryError {
       case .focusChanged where !dest.copiedDraft:
         retainedDraft(text, retry: retry)
@@ -620,6 +624,12 @@ import Speech
         lastDelivery = "未能確認輸入位置"
         notify("上一句已保留")
       }
+#if SAYTHRU_COMBINED
+      let issue = error as? DraftDestination.DeliveryError
+      let canRetry = !retry && issue != .clipboardBusy && issue != .noEditor && issue != .selectedText
+      offerDraft(at: canRetry ? dest : nil, note: issue == .clipboardBusy ?
+        "Clipboard changed. Your draft is safe." : "Check the text field before retrying.")
+#endif
     }
   }
 }

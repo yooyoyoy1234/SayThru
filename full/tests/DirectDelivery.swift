@@ -20,6 +20,8 @@ struct SpeechWindow {
             print("SKIP no existing Accessibility permission")
             exit(77)
         }
+        // Initialise AppKit before waiting for the child to become frontmost.
+        NSApplication.shared.setActivationPolicy(.prohibited)
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         #if SPEECH_FIXTURE
         // Exercise real speech and translation with synthetic sound, never using a microphone.
@@ -58,8 +60,16 @@ struct SpeechWindow {
         func wait() async throws { try await Task.sleep(nanoseconds: 275_000_000) }
         for _ in 0..<24 {
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                FileManager.default.fileExists(atPath: out.path) { break }
+                NSRunningApplication(processIdentifier:pid)?.bundleIdentifier == "local.saythru.fixture.direct",
+               FileManager.default.fileExists(atPath: out.path) {
+                try await wait()
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+            }
             try await wait()
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            print("SKIP test editor did not acquire focus")
+            exit(77)
         }
         func check(_ first: String, _ second: String = "") throws {
             let fields = try JSONDecoder().decode([String].self, from: Data(contentsOf: out))

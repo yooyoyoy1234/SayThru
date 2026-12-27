@@ -256,3 +256,6 @@
 "Speech recognition is needed to transcribe audio files." = "Speech recognition is needed to transcribe audio files.";
 "Allow screen recording for SayThru, then select the area again." = "Allow screen recording for SayThru, then select the area again.";
 "Skipped desktop filenames" = "Skipped desktop filenames";
+"Retry here" = "Retry here";
+"Input position changed. Copy the draft instead." = "Input position changed. Copy the draft instead.";
+"Clipboard changed. Your draft is safe." = "Clipboard changed. Your draft is safe.";

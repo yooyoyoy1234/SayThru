@@ -92,8 +92,8 @@ if (( ${#combinedFlags} )); then
   done
   /bin/cp "$skill_dir/../../combined/SayThru.icns" "$bundle/Contents/Resources/SayThru.icns"
   /usr/bin/plutil -insert CFBundleIconFile -string SayThru.icns "$bundle/Contents/Info.plist"
-  /usr/bin/plutil -replace CFBundleVersion -string 36 "$bundle/Contents/Info.plist"
-  /usr/bin/plutil -replace DictationRelayChannel -string "SayThru 0.5.2 Preview" "$bundle/Contents/Info.plist"
+  /usr/bin/plutil -replace CFBundleVersion -string 39 "$bundle/Contents/Info.plist"
+  /usr/bin/plutil -replace DictationRelayChannel -string "SayThru 0.5.4 Preview" "$bundle/Contents/Info.plist"
 fi
 if [[ -n ${RELAY_SIGN_IDENTITY:-} ]]; then
   [[ $RELAY_SIGN_IDENTITY == 'Developer ID Application: '* ]] || { print -u2 'Expected Developer ID Application identity'; exit 1; }
